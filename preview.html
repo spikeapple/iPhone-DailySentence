@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>每日一句 - 外觀預覽</title>
+<style>
+  body { margin: 0; padding: 28px; background: #e9ecf1; font-family: -apple-system, "SF Pro Rounded", "Segoe UI", "Microsoft JhengHei", sans-serif; color: #222; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.note { margin: 0 0 22px; color: #666; font-size: 13px; }
+  h2 { font-size: 15px; margin: 26px 0 10px; color: #444; }
+  .grid { display: flex; flex-wrap: wrap; gap: 22px; align-items: flex-start; }
+  .item { text-align: center; font-size: 12px; color: #555; }
+  .widget { position: relative; border-radius: 22px; overflow: hidden; box-shadow: 0 6px 18px rgba(0,0,0,.18); margin-bottom: 6px; }
+  .widget canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .words { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.45); }
+  .words div { line-height: 1.15; white-space: nowrap; }
+  .words .zh2 { white-space: normal; text-align: center; }
+  .zh { font-weight: 900; }
+  .en { font-weight: 500; opacity: .95; }
+  .ja { font-weight: 700; font-family: "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif; }
+  .nav { display: flex; }
+  .nav span { display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,.85); text-shadow: 0 1px 3px rgba(0,0,0,.45); }
+  .lastrow { display: flex; width: 100%; align-items: center; justify-content: space-between; }
+  .words .mid { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; width: 100%; }
+  .kana { opacity: .85; font-family: "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif; }
+  /* 鎖定畫面（單色） */
+  .lock { background: linear-gradient(160deg, #2b3a55, #11151f); border-radius: 22px; padding: 16px; box-shadow: 0 6px 18px rgba(0,0,0,.25); margin-bottom: 6px; color: #fff; }
+  .lock .rect { width: 160px; height: 72px; display: flex; flex-direction: column; justify-content: center; border-radius: 12px; background: rgba(255,255,255,.12); padding: 0 8px; box-sizing: border-box; overflow: hidden; }
+  .lock .rect div { white-space: nowrap; line-height: 1.12; }
+  .lock .inline { font-size: 14px; white-space: nowrap; }
+  .lock .circ { width: 72px; height: 72px; border-radius: 50%; background: rgba(255,255,255,.18); display: flex; align-items: center; justify-content: center; font-size: 28px; }
+</style>
+</head>
+<body>
+<h1>每日一句：外觀預覽</h1>
+<p class="note">這頁只用來在電腦上看外觀，背景的繪圖程式和 iPhone 上用的是同一份。字型以 iPhone 實機為準。</p>
+
+<h2>中型：各種類背景</h2>
+<div class="grid" id="mediums"></div>
+<h2>小型 / 大型（餐廳點餐）</h2>
+<div class="grid" id="others"></div>
+<h2>鎖定畫面（長方形 小 / 中 / 大，一行，圓形）</h2>
+<div class="grid" id="locks"></div>
+
+<script>
+// ---- 模擬 Scriptable 的繪圖 API ----
+class Color { constructor(hex, a = 1) { this.hex = hex; this.a = a; } css() { const n = parseInt(this.hex.slice(1), 16); return `rgba(${(n>>16)&255},${(n>>8)&255},${n&255},${this.a})`; } }
+class Rect { constructor(x, y, w, h) { Object.assign(this, { x, y, w, h }); } }
+class Point { constructor(x, y) { this.x = x; this.y = y; } }
+class Size { constructor(w, h) { this.width = w; this.height = h; } }
+class Font { static systemFont(size) { return { size }; } }
+class Ctx {
+  constructor(c) { this.c = c; this.fs = 16; }
+  setFillColor(col) { this.c.fillStyle = col.css(); }
+  fillRect(r) { this.c.fillRect(r.x, r.y, r.w, r.h); }
+  setFont(f) { this.fs = f.size; }
+  setTextColor(col) { this.c.fillStyle = col.css(); }
+  setTextAlignedCenter() { }
+  drawTextInRect(t, r) {
+    this.c.font = `${this.fs}px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif`;
+    this.c.textAlign = "center"; this.c.textBaseline = "middle";
+    this.c.fillText(t, r.x + r.w / 2, r.y + r.h / 2);
+  }
+}
+
+
+// 背景繪製（這一段也會被 build_preview.ps1 抽到電腦預覽頁使用，請保留上下標記）
+// 種類：key、中文名稱、圖示、漸層上色、漸層下色
+const CATEGORIES = [
+  { key: "daily",     label: "日常生活",   emoji: "🏠", top: "#5B8DEF", bottom: "#8FC3FF" },
+  { key: "food",      label: "餐廳點餐",   emoji: "🍜", top: "#E8784A", bottom: "#F7B267" },
+  { key: "shop",      label: "購物",       emoji: "🛍️", top: "#C0558F", bottom: "#F19BC0" },
+  { key: "travel",    label: "旅遊交通",   emoji: "🚃", top: "#2F9E8F", bottom: "#7FD6C2" },
+  { key: "direction", label: "問路",       emoji: "🗺️", top: "#5D6D7E", bottom: "#9AA9B8" },
+  { key: "hotel",     label: "飯店住宿",   emoji: "🏨", top: "#7B68B5", bottom: "#B3A4E6" },
+  { key: "social",    label: "打招呼社交", emoji: "👋", top: "#D99A00", bottom: "#F4C95D" },
+  { key: "health",    label: "看病藥局",   emoji: "🏥", top: "#D9534F", bottom: "#F29A97" },
+  { key: "school",    label: "學校",       emoji: "🏫", top: "#3A87AD", bottom: "#7FC1E0" },
+  { key: "work",      label: "職場",       emoji: "💼", top: "#4A4A4A", bottom: "#8A8A8A" },
+];
+function catInfo(key) { return CATEGORIES.find(c => c.key === key) || CATEGORIES[0]; }
+
+function hexToRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+function rgbToHex(r, g, b) { return "#" + [r, g, b].map(v => Math.round(v).toString(16).padStart(2, "0")).join(""); }
+
+// 垂直漸層（一條條橫帶疊起來）；帶子之間不重疊，alpha < 1 時才不會出現接縫
+function fillGradient(ctx, W, H, top, bottom, alpha = 1) {
+  const a = hexToRgb(top), b = hexToRgb(bottom), N = 64;
+  for (let i = 0; i < N; i++) {
+    const t = i / (N - 1);
+    const y0 = Math.round((H / N) * i), y1 = Math.round((H / N) * (i + 1));
+    ctx.setFillColor(new Color(rgbToHex(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t), alpha));
+    ctx.fillRect(new Rect(0, y0, W, y1 - y0));
+  }
+}
+
+// 背景：種類漸層 + 右側淡淡的大圖示。
+// 圖示無法直接設透明度，所以先畫圖示，再蓋一層同樣漸層（84% 不透明），圖示就剩約 16%。
+function drawBackground(ctx, W, H, catKey) {
+  const cat = catInfo(catKey);
+  const U = Math.min(W, H);
+  fillGradient(ctx, W, H, cat.top, cat.bottom, 1);
+  const size = U * 0.85;
+  const cx = W - size * 0.42, cy = H * 0.5;
+  ctx.setFont(Font.systemFont(size));
+  ctx.setTextColor(new Color("#FFFFFF", 1));
+  ctx.setTextAlignedCenter();
+  ctx.drawTextInRect(cat.emoji, new Rect(cx - size * 0.75, cy - size * 0.62, size * 1.5, size * 1.3));
+  fillGradient(ctx, W, H, cat.top, cat.bottom, 0.84);
+  // 整體稍微壓暗一點，讓白字清楚
+  ctx.setFillColor(new Color("#000000", 0.10));
+  ctx.fillRect(new Rect(0, 0, W, H));
+}
+
+const FAMILY_SIZE = { small: [170, 170], medium: [364, 170], large: [364, 382], extraLarge: [780, 382] };
+const FONT_SIZE = {               // 中文 / 英文 / 日文 / 假名
+  small: [19, 12, 14, 10],
+  medium: [27, 16, 19, 13],
+  large: [36, 22, 28, 17],
+  extraLarge: [42, 26, 32, 19],
+};
+// 右下角「‹ ›」按鈕：每顆的寬、高、字級（中型塞在最後一行右側，大型放在最底部一列）
+const NAV_BTN = { w: 40, h: 30, font: 22 };
+
+
+// 範例句子（和 DailySentence.js 的備用句子相同）
+const SAMPLES = {
+  daily:     { zh: "今天天氣真好。", en: "It's a nice day.", ja: "いい天気ですね。", kana: "いいてんきですね。" },
+  food:      { zh: "請幫我結帳。", en: "Check, please.", ja: "お会計をお願いします。", kana: "おかいけいをおねがいします。" },
+  shop:      { zh: "有小一點的尺寸嗎？", en: "Do you have a smaller size?", ja: "もっと小さいサイズはありますか。", kana: "もっとちいさいサイズはありますか。" },
+  travel:    { zh: "這班車到東京嗎？", en: "Does this train go to Tokyo?", ja: "この電車は東京へ行きますか。", kana: "このでんしゃはとうきょうへいきますか。" },
+  direction: { zh: "在下個轉角右轉。", en: "Turn right at the corner.", ja: "次の角を右に曲がってください。", kana: "つぎのかどをみぎにまがってください。" },
+  hotel:     { zh: "我想辦理入住。", en: "I'd like to check in.", ja: "チェックインをお願いします。", kana: "チェックインをおねがいします。" },
+  social:    { zh: "很高興認識你。", en: "Nice to meet you.", ja: "はじめまして。", kana: "はじめまして。" },
+  health:    { zh: "這個藥一天吃幾次？", en: "How often do I take this medicine?", ja: "この薬は一日に何回飲みますか。", kana: "このくすりはいちにちになんかいのみますか。" },
+  school:    { zh: "我有一個問題。", en: "I have a question.", ja: "質問があります。", kana: "しつもんがあります。" },
+  work:      { zh: "我會盡快回覆您。", en: "I'll reply as soon as possible.", ja: "なるべく早く返信します。", kana: "なるべくはやくへんしんします。" },
+};
+// 沒有假名行的例子（日文本來就沒有漢字）
+const SAMPLE_NOKANA = { zh: "我回來了。", en: "I'm home.", ja: "ただいま。", kana: "ただいま。" };
+
+function makeWidget(family, cat, word) {
+  const [W, H] = FAMILY_SIZE[family];
+  const [fz, fe, fj, fk] = FONT_SIZE[family];
+  const box = document.createElement("div");
+  box.className = "widget";
+  box.style.width = W + "px"; box.style.height = H + "px";
+  const cv = document.createElement("canvas");
+  cv.width = W * 2; cv.height = H * 2;
+  const c2 = cv.getContext("2d"); c2.scale(2, 2);
+  drawBackground(new Ctx(c2), W, H, cat);
+  box.appendChild(cv);
+  const ws = document.createElement("div");
+  ws.className = "words";
+  const gap1 = family === "small" ? 2 : 4, gap2 = family === "small" ? 4 : 8;
+  const hasKana = word.kana && word.kana.trim() !== word.ja.trim();
+  const navHtml = `<div class="nav">` + ["‹", "›"].map(s => `<span style="width:${NAV_BTN.w}px;height:${NAV_BTN.h}px;font-size:${NAV_BTN.font}px">${s}</span>`).join("") + `</div>`;
+  // 和 DailySentence.js 一樣：medium 把按鈕塞進最後一行；large / extraLarge 放右下角；small 沒有按鈕
+  const lastRow = (inner) => family === "medium"
+    ? `<div class="lastrow"><div style="width:${NAV_BTN.w * 2}px"></div>${inner}${navHtml}</div>` : inner;
+  const padV = family === "medium" ? 6 : 10;
+  const corner = family === "large" || family === "extraLarge";
+  ws.style.padding = `${padV}px 12px`;
+  ws.style.boxSizing = "border-box";
+  const jaHtml = `<div class="ja" style="font-size:${fj}px;margin-top:${gap2}px">${word.ja}</div>`;
+  const kanaHtml = `<div class="kana" style="font-size:${fk}px;margin-top:1px">${word.kana}</div>`;
+  const zhHtml = `<div class="zh${corner ? " zh2" : ""}" style="font-size:${fz}px">${word.zh}</div>`;
+  ws.innerHTML =
+    `<div class="mid">` +
+    zhHtml +
+    `<div class="en" style="font-size:${fe}px;margin-top:${gap1}px">${word.en}</div>` +
+    (hasKana ? jaHtml + lastRow(kanaHtml) : lastRow(jaHtml)) +
+    `</div>` +
+    (corner ? `<div style="display:flex;width:100%;justify-content:flex-end">${navHtml}</div>` : "");
+  box.appendChild(ws);
+  const item = document.createElement("div");
+  item.className = "item";
+  item.appendChild(box);
+  const ci = catInfo(cat);
+  item.appendChild(document.createTextNode(`${ci.emoji} ${ci.label}（${family}）`));
+  return item;
+}
+
+function lockItem(sizeName, sizes, word) {
+  const [fz, fe, fj] = sizes;
+  const item = document.createElement("div");
+  item.className = "item";
+  item.innerHTML = `<div class="lock"><div class="rect">` +
+    `<div style="font-size:${fz}px;font-weight:900">${word.zh}</div>` +
+    `<div style="font-size:${fe}px">${word.en}</div>` +
+    `<div style="font-size:${fj}px;opacity:.85">${word.ja}</div></div></div>長方形・${sizeName}`;
+  return item;
+}
+
+for (const c of CATEGORIES) document.getElementById("mediums").appendChild(makeWidget("medium", c.key, SAMPLES[c.key]));
+document.getElementById("mediums").appendChild(makeWidget("medium", "daily", SAMPLE_NOKANA));
+document.getElementById("others").appendChild(makeWidget("small", "food", SAMPLES.food));
+document.getElementById("others").appendChild(makeWidget("small", "travel", SAMPLES.travel));
+document.getElementById("others").appendChild(makeWidget("large", "food", SAMPLES.food));
+document.getElementById("others").appendChild(makeWidget("large", "shop", SAMPLES.shop));
+
+const lk = document.getElementById("locks");
+for (const [name, sizes] of [["小", [17, 14, 12]], ["中", [21, 16, 14]], ["大", [24, 18, 15]]]) lk.appendChild(lockItem(name, sizes, SAMPLES.travel));
+const inl = document.createElement("div");
+inl.className = "item";
+inl.innerHTML = `<div class="lock"><div class="inline">${SAMPLES.food.zh}</div></div>一行（只有中文）`;
+lk.appendChild(inl);
+const circ = document.createElement("div");
+circ.className = "item";
+circ.innerHTML = `<div class="lock"><div class="circ">${catInfo("food").emoji}</div></div>圓形（種類圖示）`;
+lk.appendChild(circ);
+</script>
+</body>
+</html>

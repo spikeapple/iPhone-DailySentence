@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.1.2";
+const SCRIPT_VERSION = "1.2.0";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -224,6 +224,79 @@ function fixKana(ja, kana) {
     if (hira !== r) kana = kana.split(hira).join(r);
   }
   return kana;
+}
+
+// 注音（furigana）切段：把日文句子依「漢字（含數字）」切開，每段配上平假名讀音。
+// 回傳 [{ t: 原文, r: 讀音或"" }, ...]，依序剛好涵蓋整句日文；對不起來就回傳 null（呼叫端改用舊版兩行）。
+// 做法：漢字／數字段 → 正規表示式的 (.+?)；其餘（假名、標點、英文）當成固定文字，
+// 比對時一律先轉成平假名（片假名 -0x60），再拿整句讀音去比對。
+function furiganaSegments(ja, kana) {
+  try {
+    ja = String(ja || ""); kana = String(kana || "");
+    if (!ja || !kana) return null;
+    const toHira = s => s.replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+    const escRe = s => s.replace(/[.*+?^${}()|[\]\\\/-]/g, "\\$&");
+    // 需要讀音的字：漢字、々〆ヶ、半形／全形數字
+    const parts = ja.match(/[一-鿿㐀-䶿々〆ヶ0-9０-９]+|[^一-鿿㐀-䶿々〆ヶ0-9０-９]+/g) || [];
+    const isRead = s => /^[一-鿿㐀-䶿々〆ヶ0-9０-９]/.test(s);
+    if (!parts.some(isRead)) return [{ t: ja, r: "" }];
+    // 固定文字內的空白不進正規式（讀音的空白也先拿掉），但輸出的 t 仍保留原文
+    let pat = "^";
+    for (const p of parts) pat += isRead(p) ? "(.+?)" : escRe(toHira(p).replace(/\s+/g, ""));
+    pat += "$";
+    const m = new RegExp(pat).exec(toHira(kana).replace(/\s+/g, ""));
+    if (!m) return null;
+    // 用原始（未轉平假名）的讀音取值，才保留讀音裡的片假名；索引與正規化後等長，直接依位置切
+    const kanaRaw = kana.replace(/\s+/g, "");
+    const segs = [];
+    let gi = 1, pos = 0;
+    // 先走一遍，算出每個讀音段在 kanaRaw 的位置
+    const lits = parts.map(p => isRead(p) ? null : toHira(p).replace(/\s+/g, "").length);
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (isRead(p)) {
+        const len = m[gi++].length;
+        const rd = kanaRaw.substr(pos, len);
+        pos += len;
+        segs.push({ t: p, r: toHira(rd) === toHira(p) ? "" : rd });
+      } else {
+        pos += lits[i];
+        segs.push({ t: p, r: "" });
+      }
+    }
+    // 合併相鄰、沒有讀音的段落
+    const out = [];
+    for (const s of segs) {
+      const last = out[out.length - 1];
+      if (last && !last.r && !s.r) last.t += s.t;
+      else out.push({ t: s.t, r: s.r });
+    }
+    return out;
+  } catch (e) {
+    return null;
+  }
+}
+
+// 估算字寬（Scriptable 的 stack 不會自動換行，只能先估再縮小字級）：全形／假名／漢字 ≈ 1.0 倍字級，ASCII ≈ 0.55 倍
+function furiWidth(str, size) {
+  let n = 0;
+  for (const ch of String(str || "")) n += /[\x00-\x7F]/.test(ch) ? 0.55 : 1.0;
+  return n * size;
+}
+function furiSegWidth(seg, fj, fk) {
+  return Math.max(furiWidth(seg.t, fj), furiWidth(seg.r, fk));
+}
+// 把注音段落切成兩行：找最接近總寬一半的段落邊界
+function furiSplit2(segs, fj, fk) {
+  const ws = segs.map(s => furiSegWidth(s, fj, fk));
+  const total = ws.reduce((a, b) => a + b, 0);
+  let acc = 0, best = 1, bestD = Infinity;
+  for (let i = 0; i < segs.length - 1; i++) {
+    acc += ws[i];
+    const d = Math.abs(acc - total / 2);
+    if (d < bestD) { bestD = d; best = i + 1; }
+  }
+  return [segs.slice(0, best), segs.slice(best)];
 }
 
 function cleanSentence(w) {
@@ -856,6 +929,41 @@ function addLine(w, text, font, alpha, lines = 1) {
   return t;
 }
 
+// 注音一行：橫向 stack，每個段落是直向 stack（上：原文，下：讀音）。
+// 沒有讀音的段落也放一個空白讀音，高度才會一致、基線對齊。
+// avail：可用寬度（點），超過就等比例縮小字級；回傳實際使用的縮放比。
+function addFuriganaLine(parent, segs, fj, fk, avail) {
+  const total = segs.reduce((a, s) => a + furiSegWidth(s, fj, fk), 0);
+  const scale = avail && total > avail ? avail / total : 1;
+  const fjUse = fj * scale, fkUse = fk * scale;
+  const h = parent.addStack();
+  h.layoutHorizontally();
+  h.centerAlignContent();
+  const shadow = t => {
+    t.shadowColor = new Color("#000000", 0.45);
+    t.shadowRadius = 3;
+    t.shadowOffset = new Point(0, 1);
+  };
+  for (const s of segs) {
+    const v = h.addStack();
+    v.layoutVertically();
+    v.centerAlignContent();
+    const b = v.addText(s.t);
+    b.font = Font.boldSystemFont(fjUse);
+    b.textColor = new Color("#FFFFFF", 1);
+    b.lineLimit = 1;
+    b.centerAlignText();
+    shadow(b);
+    const r = v.addText(s.r || " ");
+    r.font = Font.semiboldSystemFont(fkUse);
+    r.textColor = new Color("#FFFFFF", 1);
+    r.lineLimit = 1;
+    r.centerAlignText();
+    shadow(r);
+  }
+  return scale;
+}
+
 // ---- 鎖定畫面（單色）----
 function lockText(stack, str, font, opacity = 1) {
   const t = stack.addText(str);
@@ -916,23 +1024,50 @@ function buildWidget(rec, family, level = DEFAULT_LEVEL) {
   addLine(w, rec.en, Font.mediumRoundedSystemFont ? Font.mediumRoundedSystemFont(fe) : Font.mediumSystemFont(fe), 0.95);
   w.addSpacer(fam === "small" ? 4 : 8);
   // 最後一行（有假名是假名，否則是日文）：medium 時放進一個橫列，左邊留和按鈕一樣寬的空白，文字才會真的置中
-  const addLast = (text, font, alpha) => {
-    if (fam !== "medium") { addLine(w, text, font, alpha); return; }
+  // build(parent)：把內容畫進 parent（文字或注音皆可）
+  const addLast = (build) => {
+    if (fam !== "medium") { build(w); return; }
     const row = w.addStack();
     row.layoutHorizontally();
     row.centerAlignContent();
     row.addSpacer(NAV_BTN.w * 2);
     row.addSpacer();
-    addLine(row, text, font, alpha);
+    build(row);
     row.addSpacer();
     addNavButtons(row, level);
   };
-  if (hasKana(rec)) {
+  const addLastText = (text, font, alpha) => addLast(p => addLine(p, text, font, alpha));
+  // 注音句：讀音直接放在漢字下方，取代原本獨立的假名行
+  const segs = hasKana(rec) ? furiganaSegments(rec.ja, rec.kana) : null;
+  if (segs) {
+    const fkF = Math.round(fj * 0.65);
+    const famW = { small: 155, medium: 338, large: 338, extraLarge: 715 }[fam];
+    // 注音行一律用整個寬度（medium 不再和按鈕擠同一列，否則只剩 150 點寬、字會太小）
+    const avail = famW - 24;
+    const totalW = segs.reduce((a, s) => a + furiSegWidth(s, fj, fkF), 0);
+    // 大尺寸若要縮到 6 成以下，改成切兩行，字才不會太小
+    const twoRows = cornerRow && avail / totalW < 0.6 && segs.length > 1;
+    const rows = twoRows ? furiSplit2(segs, fj, fkF) : [segs];
+    rows.forEach((rs, i) => {
+      if (i > 0) w.addSpacer(2);
+      const r = w.addStack();          // 兩側留彈性空白才會置中
+      r.layoutHorizontally();
+      r.addSpacer();
+      addFuriganaLine(r, rs, fj, fkF, avail);
+      r.addSpacer();
+    });
+    if (fam === "medium") {            // medium：按鈕改放在注音行下方右側（小小一列）
+      const row = w.addStack();
+      row.layoutHorizontally();
+      row.addSpacer();
+      addNavButtons(row, level);
+    }
+  } else if (hasKana(rec)) {
     addLine(w, rec.ja, Font.boldSystemFont(fj), 1);
     w.addSpacer(1);
-    addLast(rec.kana, Font.systemFont(fk), 0.85);
+    addLastText(rec.kana, Font.systemFont(fk), 0.85);
   } else {
-    addLast(rec.ja, Font.boldSystemFont(fj), 1);
+    addLastText(rec.ja, Font.boldSystemFont(fj), 1);
   }
   w.addSpacer();
   if (cornerRow) {
@@ -1023,6 +1158,48 @@ async function showCard(level, action) {
     table.addRow(row);
   }
 
+  // 注音句：每個段落一格（標題＝原文，副標＝讀音），依估算寬度給 widthWeight；
+  // 超過一行（約 370pt）就貪婪地換行，兩側補空白格讓整行置中。
+  function furiganaRows(segs) {
+    const FJ = 26, FK = 17, LINE_W = 320;   // 320 × 1.08 ≈ 346，小於手機表格可用寬度
+    const lines = [[]];
+    let cur = 0;
+    for (const s of segs) {
+      const sw = furiSegWidth(s, FJ, FK);
+      if (cur + sw > LINE_W && lines[lines.length - 1].length) { lines.push([]); cur = 0; }
+      lines[lines.length - 1].push({ s, sw });
+      cur += sw;
+    }
+    // 每一行畫成一張圖（DrawContext）：表格儲存格太窄時會把字變成「…」，畫圖就不會
+    const HJ = Math.ceil(FJ * 1.35), HK = Math.ceil(FK * 1.35);
+    for (const line of lines) {
+      const ws = line.map(x => x.sw * 1.08 + 2);          // 多留一點寬，避免字被擠到下一行
+      const W = Math.ceil(ws.reduce((a, b) => a + b, 0)) + 4;
+      const ctx = new DrawContext();
+      ctx.size = new Size(W, HJ + HK);
+      ctx.opaque = false;
+      ctx.respectScreenScale = true;
+      ctx.setTextAlignedCenter();
+      let x = 2;
+      line.forEach(({ s }, i) => {
+        ctx.setFont(Font.boldSystemFont(FJ));
+        ctx.setTextColor(Color.white());
+        ctx.drawTextInRect(s.t, new Rect(x, 0, ws[i], HJ));
+        if (s.r) {
+          ctx.setFont(Font.semiboldSystemFont(FK));
+          ctx.drawTextInRect(s.r, new Rect(x, HJ, ws[i], HK));
+        }
+        x += ws[i];
+      });
+      const row = new UITableRow();
+      row.height = HJ + HK + 10;
+      row.dismissOnSelect = false;
+      const c = row.addImage(ctx.getImage());
+      c.centerAligned();
+      table.addRow(row);
+    }
+  }
+
   function render() {
     table.removeAllRows();
     if (rec) {
@@ -1038,8 +1215,13 @@ async function showCard(level, action) {
     } else if (rec) {
       textRow(rec.zh, 30, true, null, 84);
       textRow(rec.en, 22, false, null, 72);
-      textRow(rec.ja, 26, true, null, 72);
-      if (hasKana(rec)) textRow(rec.kana, 18, false, Color.gray(), 56);
+      const segs = hasKana(rec) ? furiganaSegments(rec.ja, rec.kana) : null;
+      if (segs) {
+        furiganaRows(segs);
+      } else {
+        textRow(rec.ja, 26, true, null, 72);
+        if (hasKana(rec)) textRow(rec.kana, 18, false, Color.gray(), 56);
+      }
       if (rec.source === "backup") {
         const err = (readJSON(CACHE_FILE, {})[level + "|" + rec.cat] || {}).error;
         textRow("（備用句子）" + (err && rec.date === todayKey() ? "\nGemini 失敗：" + err : ""), 13, false, Color.gray(), err ? 56 : 28);

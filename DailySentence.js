@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.0.0";
+const SCRIPT_VERSION = "1.0.1";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -212,11 +212,24 @@ function normalizeLevel(p) {
   return "初級";
 }
 
+// 讀音校正：Gemini 常把片假名（例如「スマホ」）也寫成平假名「すまほ」。
+// 把日文裡每一段片假名轉成平假名，在讀音裡找到就換回片假名（片假名保留原樣）。
+function fixKana(ja, kana) {
+  ja = String(ja || ""); kana = String(kana || "");
+  if (!ja || !kana) return kana;
+  const runs = (ja.match(/[\u30A1-\u30FA\u30FC]+/g) || []).sort((a, b) => b.length - a.length);
+  for (const r of runs) {
+    const hira = r.replace(/[\u30A1-\u30F6]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+    if (hira !== r) kana = kana.split(hira).join(r);
+  }
+  return kana;
+}
+
 function cleanSentence(w) {
   const t = v => String(v || "").trim();
   let en = t(w.en);
   if (en) en = en.charAt(0).toUpperCase() + en.slice(1);
-  return { zh: t(w.zh), en, ja: t(w.ja), kana: t(w.kana) };
+  return { zh: t(w.zh), en, ja: t(w.ja), kana: fixKana(t(w.ja), t(w.kana)) };
 }
 // 假名那一行要不要顯示：空白，或和日文一樣（日文沒有漢字）就不顯示
 function hasKana(r) {
@@ -484,6 +497,7 @@ async function loadDB() {
     data = [];
   }
   _db = Array.isArray(data) ? data : [];
+  for (const r of _db) if (r && r.kana) r.kana = fixKana(r.ja, r.kana);   // 舊資料顯示時也校正
   return _db;
 }
 async function saveDB() { writeStore(DB_FILE, _db || []); }

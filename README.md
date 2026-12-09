@@ -111,6 +111,8 @@ const a = new Alert(); a.title = "安裝完成 🎉"; a.message = "回到 Script
 | `install.js` | 安裝程式（內容和上面第 2 步那段相同） |
 | `preview_template.html` / `build_preview.ps1` | 執行 `build_preview.ps1` 會產生 `preview.html`，在電腦上看背景效果 |
 | `CHANGELOG.md` | 更新日誌 |
+| `ERROR_LOG.md` | 錯誤紀錄（遇過的問題、原因、怎麼修） |
+| `AI_TASKS.md` | AI 交辦事項清單（Opus 規劃 / Sonnet 寫程式 / Haiku 收集資料） |
 | `PLAN.md` | 規劃書 |
 
 **發佈新版**
@@ -132,4 +134,9 @@ const a = new Alert(); a.title = "安裝完成 🎉"; a.message = "回到 Script
 
 ## 資料來源與授權
 
-備用句子來自 Tatoeba（https://tatoeba.org），授權 CC BY 2.0 FR
+- **備用句子（日文、英文）**：取自 [Tatoeba](https://tatoeba.org)，授權為 [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/)。
+  - **修改說明**：從 Tatoeba 挑選日英對照句，另外加上台灣中文翻譯和平假名讀音，日文和英文原文沒有修改。
+  - 在 DailySentence.js 的備用句表中，// Tatoeba 以下為 Tatoeba 句子，上面的幾句是自行撰寫的。原始資料（含 Tatoeba 句子編號）在 esearch/tatoeba_backup.json。
+- **每天的句子**：由 Google Gemini API 產生（依 Google 的 [Gemini API 使用條款](https://ai.google.dev/gemini-api/terms)）。免費版的提示詞和回應可能被 Google 用來改進產品，本程式送出的只有種類、等級和最近出過的英文句子，不含個人資料。
+- **背景圖示**：emoji 由 iPhone 系統字型繪製，漸層和圖形都由程式自行繪製，沒有使用其他人的圖片。
+- **本程式**：僅供個人和家人使用，不收費、不上架。

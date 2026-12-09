@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.1.1";
+const SCRIPT_VERSION = "1.1.2";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -303,18 +303,27 @@ const WORD_SCRIPT_NAMES = ["每日一單字.js", "每日一單字-初級.js", "�
 const WORD_DIR_NAME = "DailyWord";
 const _linkCache = {};     // level → { installed, word }；每次執行只讀一次
 
-// 從單字庫挑「今天的主要單字」（純函式，可單獨測試）：
-// 今天的字 → 優先等級相同 → 否則單字小工具設定的等級 → 否則任何等級；同組內 gemini 優先於 backup，再比 createdAt 最早
-function pickLinkedWord(records, level, today, settingsLevel) {
-  const td = (Array.isArray(records) ? records : []).filter(r => r && r.date === today && r.id && r.en);
+// 從單字庫挑「單字小工具現在顯示的字」（純函式，可單獨測試）（v1.1.2 改）：
+// 等級順序：單字小工具設定的等級 → 句子的等級 → 其他等級（只看今天有出字的等級）
+// 該等級今天有按過上一個/下一個（nav_state.json 的 date 是今天）→ 用「正在看」的那個字；
+// 否則用今天的主要單字（gemini 優先於 backup，再比 createdAt 最早，和單字小工具一樣）
+function pickLinkedWord(records, level, today, settingsLevel, nav) {
+  const all = (Array.isArray(records) ? records : []).filter(r => r && r.id && r.en);
+  const td = all.filter(r => r.date === today);
   if (!td.length) return null;
-  let c = td.filter(r => r.level === level);
-  if (!c.length && settingsLevel) c = td.filter(r => r.level === settingsLevel);
-  if (!c.length) c = td;
-  const rank = r => r.source === "gemini" ? 0 : 1;
-  c = c.slice().sort((a, b) => rank(a) - rank(b) || (a.createdAt || 0) - (b.createdAt || 0));
-  const r = c[0], t = v => String(v || "").trim();
-  return { id: r.id, zh: t(r.zh), en: t(r.en), ja: t(r.ja), kana: t(r.kana) };
+  const order = [];
+  for (const lv of [settingsLevel, level, ...td.map(r => r.level)]) if (lv && !order.includes(lv)) order.push(lv);
+  const t = v => String(v || "").trim();
+  const out = r => ({ id: r.id, zh: t(r.zh), en: t(r.en), ja: t(r.ja), kana: t(r.kana) });
+  for (const lv of order) {
+    const c = td.filter(r => r.level === lv);
+    if (!c.length) continue;
+    const n = nav && nav[lv];
+    if (n && n.date === today && n.id) { const v = all.find(r => r.id === n.id && r.level === lv); if (v) return out(v); }
+    const rank = r => r.source === "gemini" ? 0 : 1;
+    return out(c.slice().sort((a, b) => rank(a) - rank(b) || (a.createdAt || 0) - (b.createdAt || 0))[0]);
+  }
+  return out(td[0]);
 }
 
 // 英文句子有沒有用到這個單字（寬鬆檢查）：取單字裡最長的那一段字母，超過 4 個字母只比前 4 個，不分大小寫
@@ -356,8 +365,10 @@ async function readWordDB() {
       if (c.cloud) { try { await c.m.downloadFileFromiCloud(c.p); } catch (e) { /* 可能已經下載 */ } }
       const data = JSON.parse(c.m.readString(c.p));
       if (!Array.isArray(data)) continue;
-      const s = readJSON(fm.joinPath(fm.joinPath(fm.documentsDirectory(), WORD_DIR_NAME), "settings.json"), {});
-      return { records: data, settingsLevel: LEVELS[s.level] ? s.level : "" };
+      const wdir = fm.joinPath(fm.documentsDirectory(), WORD_DIR_NAME);
+      const s = readJSON(fm.joinPath(wdir, "settings.json"), {});
+      const nav = readJSON(fm.joinPath(wdir, "nav_state.json"), {});   // 單字小工具「正在看」哪個字
+      return { records: data, settingsLevel: LEVELS[s.level] ? s.level : "", nav };
     } catch (e) { console.warn("讀單字庫失敗：" + e.message); }
   }
   return null;
@@ -371,7 +382,7 @@ async function linkState(level) {
     // 單字腳本可能被改過名字，所以不只看檔名：單字庫裡有「今天的單字」也算有裝（v1.1.1）
     const d = await readWordDB();
     if (d) {
-      const word = pickLinkedWord(d.records, level, todayKey(), d.settingsLevel);
+      const word = pickLinkedWord(d.records, level, todayKey(), d.settingsLevel, d.nav);
       if (word || wordScriptInstalled()) st = { installed: true, word };
     }
   } catch (e) { console.warn("連動檢查失敗：" + e.message); st = { installed: false, word: null }; }

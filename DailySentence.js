@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.0.1";
+const SCRIPT_VERSION = "1.1.0";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -16,6 +16,7 @@ const SCRIPT_VERSION = "1.0.1";
  * 更新：每天自動檢查 GitHub，有新版會自己換掉這支腳本（下次執行生效）
  * 句子庫：出過的句子都存在 sentences_db.json（iCloud 可用時存 iCloud），可在 App 內複習
  * 上一句 / 下一句：中、大型小工具右下角的「‹ ›」會打開 Scriptable 的句子卡
+ * 連動：同一支手機也裝了「每日一單字」時，句子會用今天的單字來造句（只讀對方的單字庫，不改動對方任何檔案）
  * 備用句子來自 Tatoeba（https://tatoeba.org），授權 CC BY 2.0 FR
  */
 
@@ -297,20 +298,106 @@ const FONT_SIZE = {               // 中文 / 英文 / 日文 / 假名
 const NAV_BTN = { w: 40, h: 30, font: 22 };
 // ==== SCENE END ====
 
+// ================== 和「每日一單字」連動（只讀，絕不寫入對方的任何檔案）==================
+const WORD_SCRIPT_NAMES = ["每日一單字.js", "每日一單字-初級.js", "每日一單字-中級.js", "每日一單字-進階.js"];
+const WORD_DIR_NAME = "DailyWord";
+const _linkCache = {};     // level → { installed, word }；每次執行只讀一次
+
+// 從單字庫挑「今天的主要單字」（純函式，可單獨測試）：
+// 今天的字 → 優先等級相同 → 否則單字小工具設定的等級 → 否則任何等級；同組內 gemini 優先於 backup，再比 createdAt 最早
+function pickLinkedWord(records, level, today, settingsLevel) {
+  const td = (Array.isArray(records) ? records : []).filter(r => r && r.date === today && r.id && r.en);
+  if (!td.length) return null;
+  let c = td.filter(r => r.level === level);
+  if (!c.length && settingsLevel) c = td.filter(r => r.level === settingsLevel);
+  if (!c.length) c = td;
+  const rank = r => r.source === "gemini" ? 0 : 1;
+  c = c.slice().sort((a, b) => rank(a) - rank(b) || (a.createdAt || 0) - (b.createdAt || 0));
+  const r = c[0], t = v => String(v || "").trim();
+  return { id: r.id, zh: t(r.zh), en: t(r.en), ja: t(r.ja), kana: t(r.kana) };
+}
+
+// 英文句子有沒有用到這個單字（寬鬆檢查）：取單字裡最長的那一段字母，超過 4 個字母只比前 4 個，不分大小寫
+function sentenceHasWord(en, wordEn) {
+  const toks = (String(wordEn || "").toLowerCase().match(/[a-z]+/g) || []);
+  if (!toks.length) return true;                       // 沒有英文字母可比，不檢查
+  let best = toks[0];
+  for (const t of toks) if (t.length > best.length) best = t;
+  const key = best.length > 4 ? best.slice(0, 4) : best;
+  return String(en || "").toLowerCase().includes(key);
+}
+
+// 「每日一單字」腳本有沒有裝（和這支腳本放同一個資料夾）
+function wordScriptInstalled() {
+  const path = String(module.filename || "");
+  const sfm = path.includes("Mobile Documents") ? FileManager.iCloud() : FileManager.local();
+  const dir = path.substring(0, path.lastIndexOf("/"));
+  return WORD_SCRIPT_NAMES.some(n => sfm.fileExists(sfm.joinPath(dir, n)) || sfm.fileExists(sfm.joinPath(dir, "." + n + ".icloud")));
+}
+
+// 讀單字庫：iCloud 和本機都找，兩邊都有就用修改時間較新的；讀不到回傳 null
+async function readWordDB() {
+  const cands = [];
+  try {
+    const ic = FileManager.iCloud();
+    cands.push({ m: ic, cloud: true, p: ic.joinPath(ic.joinPath(ic.documentsDirectory(), WORD_DIR_NAME), "words_db.json") });
+  } catch (e) { /* 沒有 iCloud */ }
+  cands.push({ m: fm, cloud: false, p: fm.joinPath(fm.joinPath(fm.documentsDirectory(), WORD_DIR_NAME), "words_db.json") });
+  for (const c of cands) {
+    let ok = false, t = 0;
+    try { ok = c.m.fileExists(c.p) || (c.cloud && c.m.fileExists(c.m.joinPath(c.m.joinPath(c.m.documentsDirectory(), WORD_DIR_NAME), ".words_db.json.icloud"))); } catch (e) { }
+    c.ok = ok;
+    if (ok) { try { t = c.m.modificationDate(c.p).getTime(); } catch (e) { t = 0; } }
+    c.t = t;
+  }
+  const list = cands.filter(c => c.ok).sort((a, b) => b.t - a.t);
+  for (const c of list) {
+    try {
+      if (c.cloud) { try { await c.m.downloadFileFromiCloud(c.p); } catch (e) { /* 可能已經下載 */ } }
+      const data = JSON.parse(c.m.readString(c.p));
+      if (!Array.isArray(data)) continue;
+      const s = readJSON(fm.joinPath(fm.joinPath(fm.documentsDirectory(), WORD_DIR_NAME), "settings.json"), {});
+      return { records: data, settingsLevel: LEVELS[s.level] ? s.level : "" };
+    } catch (e) { console.warn("讀單字庫失敗：" + e.message); }
+  }
+  return null;
+}
+
+// 回傳 { installed, word }；任何錯誤都當作沒連動，絕不讓小工具壞掉
+async function linkState(level) {
+  if (_linkCache[level]) return _linkCache[level];
+  let st = { installed: false, word: null };
+  try {
+    if (wordScriptInstalled()) {
+      const d = await readWordDB();
+      if (d) st = { installed: true, word: pickLinkedWord(d.records, level, todayKey(), d.settingsLevel) };
+    }
+  } catch (e) { console.warn("連動檢查失敗：" + e.message); st = { installed: false, word: null }; }
+  _linkCache[level] = st;
+  return st;
+}
+async function linkedWord(level) { return (await linkState(level)).word; }
+function curWordId(level) { const s = _linkCache[level]; return s && s.word ? s.word.id : ""; }
+
 // ================== Gemini ==================
 // avoidList：不要再出的英文句子（陣列）；salt：同一天要多句時讓內容不一樣
-async function askGemini(level, cat, avoidList, salt = 0) {
+// word：連動時今天的單字 { zh, en, ja, kana }，沒有就是一般模式
+async function askGemini(level, cat, avoidList, salt = 0, word = null) {
   const key = Keychain.contains(KEYCHAIN_KEY) ? Keychain.get(KEYCHAIN_KEY) : "";
   if (!key) throw new Error("尚未設定 API Key");
   const c = catInfo(cat);
   const avoid = avoidList.map(s => `- ${s}`).join("\n");
+  const rule1 = word
+    ? `1. 只要一句，而且要「用上」今天的單字：中文「${word.zh}」、English「${word.en}」、日文「${word.ja}」${word.kana && word.kana !== word.ja ? `（${word.kana}）` : ""}。英文句子一定要包含這個英文單字（或它自然的變化形），日文句子用上這個日文單字，中文句子用上這個中文詞。如果合適，就放在「${c.label}」種類的情境裡；如果不自然，就用任何日常生活的情境，不要硬湊。要是自然的口語，不要太冷門或太文謅謅。`
+    : `1. 只要一句，是這個種類的情境裡真的會用到的自然口語，不要太冷門或太文謅謅。`;
+  const maxWords = MAX_WORDS[level] + (word ? 2 : 0);
   const prompt =
 `你是英文與日文的生活會話老師。請為台灣的學習者寫「今天的一句」生活常用句。
 種類：${c.label}
 等級：${LEVELS[level]}
 規則：
-1. 只要一句，是這個種類的情境裡真的會用到的自然口語，不要太冷門或太文謅謅。
-2. en：英文句子，${MAX_WORDS[level]} 個單字以內，句首大寫，句尾加標點。
+${rule1}
+2. en：英文句子，${maxWords} 個單字以內，句首大寫，句尾加標點。
 3. zh：台灣繁體中文，用台灣慣用的語詞，口氣自然，不要翻譯腔，不要簡體字。
 4. ja：日本人自然的口語，用平常的漢字假名混合寫法，句尾加標點。
 5. kana：把 ja 整句改寫成平假名（漢字換成讀音），片假名原樣保留，標點保留；如果 ja 本來就沒有漢字，kana 就和 ja 完全一樣。
@@ -472,6 +559,7 @@ function pickBackup(cat, others) {
 
 // ================== 句子庫（sentences_db.json）==================
 // 每筆：{ id, level, cat, date, en, zh, ja, kana, source: "gemini"|"backup", createdAt }
+// 連動「每日一單字」時產生的 Gemini 句子另外有：wordId（單字庫的 id）、word { zh, en, ja, kana }
 let _db = null;
 
 function normEn(s) { return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, ""); }
@@ -481,8 +569,11 @@ function isDup(s, list) {          // 英文（去掉標點空白、不分大小
 }
 function byCreated(a, b) { return a.createdAt - b.createdAt; }
 function makeId() { return Date.now().toString(36) + Math.floor(Math.random() * 1679616).toString(36); }
-function makeRecord(level, cat, s, source, date, createdAt) {
-  return { id: makeId(), level, cat, date, en: s.en, zh: s.zh, ja: s.ja, kana: s.kana || "", source, createdAt };
+// word：連動時今天的單字；只有 Gemini 句子會記（備用句子沒有 wordId / word）
+function makeRecord(level, cat, s, source, date, createdAt, word = null) {
+  const r = { id: makeId(), level, cat, date, en: s.en, zh: s.zh, ja: s.ja, kana: s.kana || "", source, createdAt };
+  if (word && source === "gemini") { r.wordId = word.id; r.word = { zh: word.zh, en: word.en, ja: word.ja, kana: word.kana }; }
+  return r;
 }
 function isTodayBackup(r, level, cat) { return r.level === level && r.cat === cat && r.date === todayKey() && r.source === "backup"; }
 
@@ -508,18 +599,28 @@ const EXHAUSTED_MSG = "備用句用完了，請稍後再試（不會重複出現
 
 // 向 Gemini 要一句新句子；重複就加進避免清單重抽（最多 GEMINI_DUP_RETRY 次）。
 // 回傳 { sentence, source } ；Gemini 出錯回傳 { sentence: null, error }
-async function produceSentence(level, cat, others, salt = 0) {
+// word：連動時今天的單字；句子沒用到單字當作重抽（寬鬆檢查），重抽用完仍沒用到就接受
+async function produceSentence(level, cat, others, salt = 0, word = null) {
   const rejected = [];
-  let lastDup = null;
+  let missed = null;                  // 不重複、但沒用到單字的最後一句
   const recent = others.filter(r => r.cat === cat).sort(byCreated).map(r => r.en).slice(-AVOID_MAX);
   for (let t = 0; t <= GEMINI_DUP_RETRY; t++) {
     let s;
-    try { s = await askGemini(level, cat, recent.concat(rejected), salt + t); }
+    try { s = await askGemini(level, cat, recent.concat(rejected), salt + t, word); }
     catch (e) { console.warn("Gemini 失敗：" + e.message); return { sentence: null, source: "backup", error: e }; }
-    if (!isDup(s, others)) return { sentence: s, source: "gemini" };
-    console.warn("Gemini 回傳重複的句子：" + s.en);
-    lastDup = s; rejected.push(s.en);
+    if (isDup(s, others)) {
+      console.warn("Gemini 回傳重複的句子：" + s.en);
+      rejected.push(s.en);
+      continue;
+    }
+    if (word && !sentenceHasWord(s.en, word.en)) {
+      console.warn("句子沒有用到單字「" + word.en + "」：" + s.en);
+      missed = s; rejected.push(s.en);
+      continue;
+    }
+    return { sentence: s, source: "gemini" };
   }
+  if (missed) return { sentence: missed, source: "gemini" };
   const b = pickBackup(cat, others);
   if (b) return { sentence: b, source: "backup" };
   return { sentence: null, source: "backup", error: new Error("Gemini 一直給重複的句子") };   // 不接受重複
@@ -529,37 +630,47 @@ async function produceSentence(level, cat, others, salt = 0) {
 async function getSentence(level, force = false) {
   const db = await loadDB();
   const today = todayKey(), now = Date.now(), cat = todayCat();
+  const lw = await linkedWord(level);                               // 連動時今天的單字；沒連動 / 還沒產生單字 = null
+  syncNav(level, lw);
+  const wid = lw ? lw.id : "";
   const cache = readJSON(CACHE_FILE, {});
   const ck = level + "|" + cat;
   const mine = db.filter(r => r.level === level && r.cat === cat && r.date === today).sort(byCreated);
-  const firstG = mine.find(r => r.source === "gemini");
+  // 連動時，主要句子 = 用今天這個單字造的最早一句；一般模式 = 最早的 Gemini 句子
+  const firstG = lw ? mine.find(r => r.source === "gemini" && r.wordId === lw.id) : mine.find(r => r.source === "gemini");
+  const legacyG = lw && !firstG ? mine.find(r => r.source === "gemini") : null;   // 單字出現前就產生的句子（留著當歷史）
   const bk = mine.find(r => r.source === "backup");
   const c = cache[ck];
+  const fresh = !!c && c.date === today && (c.wordId || "") === wid;   // 單字換了就不套用 30 分鐘等待，馬上重試
   if (!force) {
     if (firstG) return firstG;
-    if (bk && c && c.date === today && c.lastTry && now - c.lastTry < RETRY_GEMINI_MIN * 60000) return bk;
-    if (c && c.exhausted && c.date === today && now - c.lastTry < RETRY_GEMINI_MIN * 60000) {
+    const shown = legacyG || bk;
+    if (shown && fresh && c.lastTry && now - c.lastTry < RETRY_GEMINI_MIN * 60000) return shown;
+    if (c && c.exhausted && fresh && now - c.lastTry < RETRY_GEMINI_MIN * 60000) {
       const last = latestRec(db, level);
       if (last) return last;
     }
   }
   const target = force ? (firstG || bk) : bk;                       // 成功時要被換掉的那一筆
   const others = db.filter(r => r !== target);
-  const res = await produceSentence(level, cat, others, 0);
+  const res = await produceSentence(level, cat, others, 0, lw);
 
-  let rec, error = "";
+  let rec, error = "", linkFail = "";
   if (res.sentence && res.source === "gemini") {
-    rec = makeRecord(level, cat, res.sentence, "gemini", today, target ? target.createdAt : now);
+    rec = makeRecord(level, cat, res.sentence, "gemini", today, target ? target.createdAt : now, lw);
     if (target) db.splice(db.indexOf(target), 1);                   // 備用句子不留
     db.push(rec);
   } else if (target) {
     rec = target;                                                    // 失敗就維持原本那一句
     if (res.error) error = res.error.message;
+  } else if (legacyG) {
+    rec = legacyG;                                                   // 連動句子失敗：先顯示單字出現前的那一句，卡片上提示原因
+    linkFail = res.error ? res.error.message : "暫時產生不出新句子";
   } else {
     const s = res.sentence || pickBackup(cat, others);
     const last = s ? null : latestRec(db, level);
     if (!s && last) {                                                // 備用句也用完了：不重複出舊句，小工具先顯示上一次的句子
-      cache[ck] = { date: today, source: "exhausted", exhausted: true, lastTry: now, error: (res.error ? res.error.message + "。" : "") + EXHAUSTED_MSG };
+      cache[ck] = { date: today, source: "exhausted", exhausted: true, lastTry: now, wordId: wid, error: (res.error ? res.error.message + "。" : "") + EXHAUSTED_MSG };
       writeJSON(CACHE_FILE, cache);
       return last;
     }
@@ -568,7 +679,8 @@ async function getSentence(level, force = false) {
     if (res.error) error = res.error.message;
   }
   await saveDB();
-  cache[ck] = { date: today, source: rec.source, lastTry: now, error: rec.source === "backup" ? error : "" };
+  cache[ck] = { date: today, source: rec.source, lastTry: now, wordId: wid, error: rec.source === "backup" ? error : "" };
+  if (linkFail) cache[ck].linkFail = linkFail;
   writeJSON(CACHE_FILE, cache);
   return rec;
 }
@@ -576,24 +688,37 @@ async function getSentence(level, force = false) {
 // ================== 上一句 / 下一句（nav_state.json）==================
 // nav[level] = { date, id, extraDate, extraCounts: {cat: n} }：date 不是今天就視為無效
 function readNav() { return readJSON(NAV_FILE, {}); }
+// wordId：記下「正在看」是在哪個單字之下選的；今天的單字出現或換了（和記的不同），就放掉「正在看」，回到新的主要句子
 function setNav(nav, level, rec) {
-  nav[level] = Object.assign({}, nav[level], { date: todayKey(), id: rec.id });
+  nav[level] = Object.assign({}, nav[level], { date: todayKey(), id: rec.id, wordId: curWordId(level) });
   writeJSON(NAV_FILE, nav);
 }
-function todayRec(list) {
+function syncNav(level, lw) {
+  try {
+    const nav = readNav(), n = nav[level], wid = lw ? lw.id : "";
+    if (n && n.date === todayKey() && (n.wordId || "") !== wid) {
+      nav[level] = Object.assign({}, n, { id: null, wordId: wid });
+      writeJSON(NAV_FILE, nav);
+    }
+  } catch (e) { console.warn("同步上一句/下一句狀態失敗：" + e.message); }
+}
+// lw：連動時今天的單字；有的話，主要句子是用這個單字造的最早一句
+function todayRec(list, lw = null) {
   const cat = todayCat();
   const td = list.filter(r => r.date === todayKey() && r.cat === cat);
+  if (lw) { const m = td.find(r => r.source === "gemini" && r.wordId === lw.id); if (m) return m; }
   return td.find(r => r.source === "gemini") || td[0] || null;
 }
-function currentRec(db, level, nav) {
+function currentRec(db, level, nav, lw = null) {
   const list = levelList(db, level);
   const s = nav[level];
   if (s && s.date === todayKey()) { const r = list.find(x => x.id === s.id); if (r) return r; }
-  return todayRec(list) || list[list.length - 1] || null;   // 今天還沒有句子（備用句用完）就顯示最近一句
+  return todayRec(list, lw) || list[list.length - 1] || null;   // 今天還沒有句子（備用句用完）就顯示最近一句
 }
 
 // 小工具要顯示的句子：有「正在看」的句子就顯示它，否則是今天的句子
 async function widgetSentence(level) {
+  syncNav(level, await linkedWord(level));
   const nav = readNav(), s = nav[level];
   if (s && s.date === todayKey()) {
     const db = await loadDB();
@@ -605,9 +730,11 @@ async function widgetSentence(level) {
 
 // 回傳 { notice }（有訊息要顯示在卡片上）
 async function navigate(level, dir) {
+  const lw = await linkedWord(level);
+  syncNav(level, lw);
   const db = await loadDB(), nav = readNav();
   const list = levelList(db, level);
-  const cur = currentRec(db, level, nav);
+  const cur = currentRec(db, level, nav, lw);
   const idx = cur ? list.indexOf(cur) : -1;
   if (dir === "prev") {
     if (idx <= 0) return { notice: "已經是第一句" };
@@ -622,7 +749,7 @@ async function navigate(level, dir) {
   const cnt = counts[cat] || 0;
   if (cnt >= EXTRA_MAX_PER_DAY) return { notice: `今天「${catInfo(cat).label}」加出的句子已達上限（${EXTRA_MAX_PER_DAY} 句）` };
   const salt = db.filter(r => r.level === level && r.cat === cat && r.date === today).length;
-  const res = await produceSentence(level, cat, db, salt);
+  const res = await produceSentence(level, cat, db, salt, lw);   // 連動時：再用同一個單字出一句
   let s = res.sentence, source = res.source, notice = "";
   if (!s) {
     const why = res.error ? res.error.message : "未知原因";
@@ -631,11 +758,11 @@ async function navigate(level, dir) {
     source = "backup";
     notice = "Gemini 失敗：" + why + "，這句改用備用句子";
   }
-  const rec = makeRecord(level, cat, s, source, today, Date.now());
+  const rec = makeRecord(level, cat, s, source, today, Date.now(), lw);
   db.push(rec);
   await saveDB();
   counts[cat] = cnt + 1;
-  nav[level] = Object.assign({}, n, { date: today, id: rec.id, extraDate: today, extraCounts: counts });
+  nav[level] = Object.assign({}, n, { date: today, id: rec.id, wordId: lw ? lw.id : "", extraDate: today, extraCounts: counts });
   writeJSON(NAV_FILE, nav);
   return notice ? { notice } : {};
 }
@@ -854,6 +981,11 @@ function updateMessage(r) {
 
 // ================== 句子卡（UITable 全螢幕）==================
 // action：prev / next / card（從小工具的按鈕或點擊進來）；也可以從句子庫列表進來（action = "card"）
+// 「📖 今日單字：雨傘　Umbrella　傘（かさ）」；假名空白或和日文一樣就不顯示
+function wordLine(w) {
+  const k = String(w.kana || "").trim(), j = String(w.ja || "").trim();
+  return `📖 今日單字：${w.zh}　${w.en}　${j}` + (k && k !== j ? `（${k}）` : "");
+}
 async function showCard(level, action) {
   const table = new UITable();
   table.showSeparators = false;
@@ -862,7 +994,7 @@ async function showCard(level, action) {
   async function refreshState() {
     const db = await loadDB();
     const list = levelList(db, level);
-    rec = currentRec(db, level, readNav());
+    rec = currentRec(db, level, readNav(), await linkedWord(level));
     idx = rec ? list.indexOf(rec) : 0;
     total = list.length;
   }
@@ -884,6 +1016,7 @@ async function showCard(level, action) {
       const ci = catInfo(rec.cat);
       textRow(`${ci.emoji} ${ci.label}`, 20, true, null, 52);
       textRow(`${level} ・ ${rec.date} ・ 第 ${idx + 1} / 共 ${total} 句`, 14, false, Color.gray(), 36);
+      if (rec.word) textRow(wordLine(rec.word), 15, false, Color.gray(), 36);
     } else {
       textRow(level, 14, false, Color.gray(), 44);
     }
@@ -901,6 +1034,7 @@ async function showCard(level, action) {
     }
     const ex = (readJSON(CACHE_FILE, {})[level + "|" + todayCat()] || {});
     if (!notice && ex.exhausted && ex.date === todayKey()) notice = "今天的新句子還沒產生：" + ex.error;
+    if (!notice && ex.linkFail && ex.date === todayKey()) notice = "用今天單字造的句子還沒產生：" + ex.linkFail;
     if (notice) textRow(notice, 15, true, Color.orange(), 80);   // 高一點，長訊息可以換行
 
     const br = new UITableRow();
@@ -938,7 +1072,7 @@ async function showCard(level, action) {
       // 只有「下一句」且已經在最後一句時才會等比較久，其他情況瞬間完成
       const db = await loadDB();
       const list = levelList(db, level);
-      const cur = currentRec(db, level, readNav());
+      const cur = currentRec(db, level, readNav(), await linkedWord(level));
       if (dir === "next" && cur && list.indexOf(cur) === list.length - 1) render();   // 先顯示「產生中…」
       const r = await navigate(level, dir);
       notice = r.notice || "";
@@ -993,7 +1127,7 @@ async function showLibrary() {
       for (const r of list) {
         const row = new UITableRow();
         row.height = 60;
-        const c = row.addText(`${catInfo(r.cat).emoji} ${r.zh}`, `${r.date}　${r.en}` + (r.source === "backup" ? "　備用句子" : ""));
+        const c = row.addText(`${catInfo(r.cat).emoji} ${r.zh}`, `${r.date}　${r.en}` + (r.source === "backup" ? "　備用句子" : "") + (r.word ? `　📖 ${r.word.zh}` : ""));
         c.titleFont = Font.systemFont(17);
         c.subtitleFont = Font.systemFont(12);
         c.subtitleColor = Color.gray();
@@ -1009,6 +1143,7 @@ async function showLibrary() {
       continue;
     }
     if (!picked) return;
+    await linkedWord(picked.level);                        // 先讀一次連動狀態，setNav 才記得到單字 id
     setNav(readNav(), picked.level, picked);               // 之後按上一句 / 下一句，從這裡繼續
     await showCard(picked.level, "card");                  // 看完卡片關掉，會回到列表
   }
@@ -1145,7 +1280,12 @@ async function runInApp() {
     [`檢查更新（目前 v${SCRIPT_VERSION}）`, async () => { const [t, m] = updateMessage(await checkUpdate(true)); await showMessage(t, m); }],
     ["測試 Gemini 連線", async () => showMessage("Gemini 連線測試", await testGemini())],
   ];
-  const i = await pick(`每日一句（${level}・${catSummary()}）`, items.map(x => x[0]));
+  let linkLine = "";
+  try {
+    const ls = await linkState(level);
+    if (ls.installed) linkLine = "\n連動：每日一單字（" + (ls.word ? `今天的單字：${ls.word.zh}` : "今天的單字還沒產生") + "）";
+  } catch (e) { /* 連動資訊只是顯示用 */ }
+  const i = await pick(`每日一句（${level}・${catSummary()}）` + linkLine, items.map(x => x[0]));
   if (i === -1) return;
   await items[i][1]();
 }

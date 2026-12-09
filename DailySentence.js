@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.1.0";
+const SCRIPT_VERSION = "1.1.1";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -368,9 +368,11 @@ async function linkState(level) {
   if (_linkCache[level]) return _linkCache[level];
   let st = { installed: false, word: null };
   try {
-    if (wordScriptInstalled()) {
-      const d = await readWordDB();
-      if (d) st = { installed: true, word: pickLinkedWord(d.records, level, todayKey(), d.settingsLevel) };
+    // 單字腳本可能被改過名字，所以不只看檔名：單字庫裡有「今天的單字」也算有裝（v1.1.1）
+    const d = await readWordDB();
+    if (d) {
+      const word = pickLinkedWord(d.records, level, todayKey(), d.settingsLevel);
+      if (word || wordScriptInstalled()) st = { installed: true, word };
     }
   } catch (e) { console.warn("連動檢查失敗：" + e.message); st = { installed: false, word: null }; }
   _linkCache[level] = st;
@@ -1283,7 +1285,9 @@ async function runInApp() {
   let linkLine = "";
   try {
     const ls = await linkState(level);
-    if (ls.installed) linkLine = "\n連動：每日一單字（" + (ls.word ? `今天的單字：${ls.word.zh}` : "今天的單字還沒產生") + "）";
+    linkLine = ls.installed
+      ? "\n連動：每日一單字（" + (ls.word ? `今天的單字：${ls.word.zh}` : "今天的單字還沒產生") + "）"
+      : "\n連動：沒有（找不到每日一單字今天的單字）";
   } catch (e) { /* 連動資訊只是顯示用 */ }
   const i = await pick(`每日一句（${level}・${catSummary()}）` + linkLine, items.map(x => x[0]));
   if (i === -1) return;

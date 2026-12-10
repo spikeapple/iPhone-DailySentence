@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.2.2";
+const SCRIPT_VERSION = "1.3.0";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -211,6 +211,24 @@ function normalizeLevel(p) {
   if (s.startsWith("中") || s === "2" || s.startsWith("mid") || s.startsWith("inter")) return "中級";
   if (s.startsWith("進") || s.startsWith("高") || s === "3" || s.startsWith("adv")) return "進階";
   return "初級";
+}
+
+// 解析小工具 Parameter：可以同時寫「等級」和「半邊」，用逗號／頓號／空白分開。
+// 例："初級,中英"、"中級 日文"、"日文，進階"。
+// 注意：「中英」一定要先從 Parameter 拿掉，否則 normalizeLevel 會因為開頭是「中」把它當成中級。
+// 回傳 { level: 等級那一段原文（可能是空字串）, half: "zhen"（左：中英）| "ja"（右：日文）| ""（三行版）}
+function parseWidgetParam(p) {
+  const out = { level: "", half: "" };
+  const rest = [];
+  for (const tok of String(p || "").split(/[,，、\s]+/)) {
+    const k = tok.trim().toLowerCase();
+    if (!k) continue;
+    if (["中英", "中英文", "zh", "en"].includes(k)) out.half = "zhen";
+    else if (["日文", "日", "ja", "jp"].includes(k)) out.half = "ja";
+    else rest.push(tok.trim());
+  }
+  out.level = rest.join(" ");
+  return out;
 }
 
 // 讀音校正：Gemini 常把片假名（例如「スマホ」）也寫成平假名「すまほ」。
@@ -983,7 +1001,60 @@ const LOCK_SIZES = {
 const DEFAULT_LOCK_SIZE = "中";
 function lockSize() { const s = readJSON(SETTINGS_FILE, {}); return LOCK_SIZES[s.lockSize] ? s.lockSize : DEFAULT_LOCK_SIZE; }
 
-function buildLockWidget(w, rec, family) {
+// 鎖定畫面注音：最多 2 列、靠左、白色單色、無陰影。
+// 做法同 addFuriganaLine（v1.2.2）：直向 stack 不會置中，所以較窄的一行左右補「固定寬度」空白，
+// 不用固定 stack 寬度、也不在段落裡放彈性空白（會被截成「…」）。
+// avail：可用寬度（點）。先在原字級下貪心換行；超過 2 列就整體等比縮小，直到 2 列放得下（最多縮 8 次），
+// 還是放不下的剩餘段落全塞進第 2 列，交給 minimumScaleFactor 0.9 微調。
+function addLockFurigana(parent, segs, fj, fk, avail) {
+  const wrap = (sc) => {
+    const rows = [[]];
+    let cur = 0;
+    for (const s of segs) {
+      const sw = furiSegWidth(s, fj * sc, fk * sc);
+      if (cur + sw > avail && rows[rows.length - 1].length > 0) { rows.push([]); cur = 0; }
+      rows[rows.length - 1].push(s);
+      cur += sw;
+    }
+    return rows;
+  };
+  const total = segs.reduce((a, s) => a + furiSegWidth(s, fj, fk), 0);
+  let sc = total > avail ? Math.min(1, (2 * avail * 0.92) / total) : 1;   // 預留一點貪心換行浪費的空間
+  let rows = wrap(sc);
+  for (let n = 0; rows.length > 2 && n < 8; n++) { sc *= 0.95; rows = wrap(sc); }
+  if (rows.length > 2) rows = [rows[0], [].concat(...rows.slice(1))];   // 上限 2 列
+  const fjUse = fj * sc, fkUse = Math.max(6, fk * sc);
+  const white = new Color("#ffffff", 1);
+  const padded = (v, str, font, pad) => {
+    const row = v.addStack();
+    row.layoutHorizontally();
+    if (pad >= 0.5) row.addSpacer(pad);
+    const t = row.addText(str);
+    t.font = font;
+    t.textColor = white;
+    t.lineLimit = 1;
+    t.minimumScaleFactor = 0.9;
+    if (pad >= 0.5) row.addSpacer(pad);
+  };
+  const col = parent.addStack();
+  col.layoutVertically();
+  rows.forEach((rs, i) => {
+    if (i > 0) col.addSpacer(1);
+    const h = col.addStack();
+    h.layoutHorizontally();
+    h.topAlignContent();
+    for (const s of rs) {
+      const v = h.addStack();
+      v.layoutVertically();
+      const wb = furiWidth(s.t, fjUse), wr = s.r ? furiWidth(s.r, fkUse) : 0;
+      padded(v, s.t, Font.boldSystemFont(fjUse), wr > wb ? (wr - wb) / 2 : 0);
+      padded(v, s.r || " ", Font.semiboldSystemFont(fkUse), s.r && wb > wr ? (wb - wr) / 2 : 0);
+    }
+  });
+}
+
+// half："zhen" 左半（中文 + 英文）、"ja" 右半（日文注音）、"" 原本的三行版
+function buildLockWidget(w, rec, family, half = "") {
   const [fz, fe, fj] = LOCK_SIZES[lockSize()];
   if (family === "accessoryInline") {       // 時間上方那一行：只能一行字，只放中文
     lockText(w, rec.zh, Font.systemFont(14));
@@ -993,6 +1064,31 @@ function buildLockWidget(w, rec, family) {
     w.addAccessoryWidgetBackground = true;
     const c = w.addStack(); c.layoutVertically(); c.centerAlignContent();
     lockText(c, catInfo(rec.cat).emoji, Font.systemFont(28));
+    return w;
+  }
+  if (half === "zhen") {                    // 左半：中文（粗體一行）＋ 英文（最多兩行）
+    w.setPadding(0, 2, 0, 0);
+    const col = w.addStack(); col.layoutVertically();
+    lockText(col, rec.zh, Font.heavySystemFont(fz));
+    const en = lockText(col, rec.en, Font.systemFont(fe));
+    en.lineLimit = 2; en.minimumScaleFactor = 0.6;
+    return w;
+  }
+  if (half === "ja") {                      // 右半：日文＋平假名注音，最多兩列
+    w.setPadding(0, 2, 0, 0);
+    const col = w.addStack(); col.layoutVertically();
+    const fjj = fj + 1, fkk = Math.max(8, Math.round(fjj * 0.6));
+    const segs = hasKana(rec) ? furiganaSegments(rec.ja, rec.kana) : null;
+    if (segs) {
+      addLockFurigana(col, segs, fjj, fkk, 150);   // 鎖定畫面長方形小工具約 155 點寬
+    } else {                                // 沒有讀音或對不起來：日文＋假名兩段文字
+      const t = lockText(col, rec.ja, Font.boldSystemFont(fjj));
+      t.lineLimit = 2; t.minimumScaleFactor = 0.6;
+      if (hasKana(rec)) {
+        const k = lockText(col, rec.kana, Font.systemFont(fkk), 0.85);
+        k.lineLimit = 2;
+      }
+    }
     return w;
   }
   // accessoryRectangular：中文 / 英文 / 日文 三行
@@ -1005,12 +1101,12 @@ function buildLockWidget(w, rec, family) {
 }
 
 // rec：{ zh, en, ja, kana, cat }
-function buildWidget(rec, family, level = DEFAULT_LEVEL) {
+function buildWidget(rec, family, level = DEFAULT_LEVEL, half = "") {
   const w = new ListWidget();
   const isAccessory = family && family.startsWith("accessory");
   w.url = actionUrl("card", level);   // 點整塊：打開句子卡（small 只能整塊一個 url）
 
-  if (isAccessory) return buildLockWidget(w, rec, family);   // 鎖定畫面：單色文字
+  if (isAccessory) return buildLockWidget(w, rec, family, half);   // 鎖定畫面：單色文字
 
   const fam = FONT_SIZE[family] ? family : "medium";
   const [fz, fe, fj, fk] = FONT_SIZE[fam];
@@ -1360,7 +1456,8 @@ function settingLevel() {
   return LEVELS[s.level] ? s.level : DEFAULT_LEVEL;
 }
 function resolveLevel(param) {
-  if (param && String(param).trim()) return normalizeLevel(param);
+  const lvPart = parseWidgetParam(param).level;   // 先去掉「中英／日文」半邊標記，只剩等級
+  if (lvPart.trim()) return normalizeLevel(lvPart);
   return levelFromName() || settingLevel();
 }
 
@@ -1468,6 +1565,8 @@ async function runInApp() {
     ["預覽（小型）", async () => present(buildWidget(await getSentence(level), "small", level), "small")],
     ["預覽（大型）", async () => present(buildWidget(await getSentence(level), "large", level), "large")],
     ["預覽（鎖定畫面）", async () => present(buildWidget(await getSentence(level), "accessoryRectangular", level), "accessoryRectangular")],
+    ["預覽（鎖定畫面・左：中英）", async () => present(buildWidget(await getSentence(level), "accessoryRectangular", level, "zhen"), "accessoryRectangular")],
+    ["預覽（鎖定畫面・右：日文）", async () => present(buildWidget(await getSentence(level), "accessoryRectangular", level, "ja"), "accessoryRectangular")],
     [`設定種類（目前：${catSummary()}）`, chooseCategories],
     [`設定等級（目前：${level}）`, chooseLevelSetting],
     [`鎖定畫面字體（目前：${lockSize()}）`, chooseLockSize],
@@ -1494,6 +1593,7 @@ async function runInApp() {
 const query = args.queryParameters || {};
 if (config.runsInWidget) {
   const level = resolveLevel(args.widgetParameter);
+  const half = parseWidgetParam(args.widgetParameter).half;   // 鎖定畫面左右半邊："zhen" / "ja" / ""
   const family = config.widgetFamily || "medium";
   let rec;
   try { rec = await widgetSentence(level); }
@@ -1502,7 +1602,7 @@ if (config.runsInWidget) {
     const cat = todayCat();
     rec = Object.assign({ cat }, backupSentence(cat));
   }
-  Script.setWidget(buildWidget(rec, family, level));
+  Script.setWidget(buildWidget(rec, family, level, half));
   await checkUpdate();             // 每天一次，新版在下次重新整理時生效
 } else if (["prev", "next", "card"].includes(query.action)) {
   await showCard(query.level ? normalizeLevel(query.level) : resolveLevel(""), query.action);   // 從小工具的按鈕進來

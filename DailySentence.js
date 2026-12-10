@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.2.0";
+const SCRIPT_VERSION = "1.2.1";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -933,33 +933,38 @@ function addLine(w, text, font, alpha, lines = 1) {
 // 沒有讀音的段落也放一個空白讀音，高度才會一致、基線對齊。
 // avail：可用寬度（點），超過就等比例縮小字級；回傳實際使用的縮放比。
 function addFuriganaLine(parent, segs, fj, fk, avail) {
+  // v1.2.1：直向 stack 不會把內容左右置中，所以每段給固定寬度，原文和讀音各包一個「彈性空白｜文字｜彈性空白」的橫列，才會真的置中對齊
+  const SLACK = 2;                                   // 每段多留一點寬，估算有誤差也不會被截掉
   const total = segs.reduce((a, s) => a + furiSegWidth(s, fj, fk), 0);
-  const scale = avail && total > avail ? avail / total : 1;
+  const room = avail ? avail - SLACK * segs.length : 0;
+  const scale = room && total > room ? room / total : 1;
   const fjUse = fj * scale, fkUse = fk * scale;
   const h = parent.addStack();
   h.layoutHorizontally();
-  h.centerAlignContent();
+  h.topAlignContent();
   const shadow = t => {
     t.shadowColor = new Color("#000000", 0.45);
     t.shadowRadius = 3;
     t.shadowOffset = new Point(0, 1);
   };
+  const centered = (v, str, font) => {
+    const row = v.addStack();
+    row.layoutHorizontally();
+    row.addSpacer();
+    const t = row.addText(str);
+    t.font = font;
+    t.textColor = new Color("#FFFFFF", 1);
+    t.lineLimit = 1;
+    t.minimumScaleFactor = 0.7;
+    shadow(t);
+    row.addSpacer();
+  };
   for (const s of segs) {
     const v = h.addStack();
     v.layoutVertically();
-    v.centerAlignContent();
-    const b = v.addText(s.t);
-    b.font = Font.boldSystemFont(fjUse);
-    b.textColor = new Color("#FFFFFF", 1);
-    b.lineLimit = 1;
-    b.centerAlignText();
-    shadow(b);
-    const r = v.addText(s.r || " ");
-    r.font = Font.semiboldSystemFont(fkUse);
-    r.textColor = new Color("#FFFFFF", 1);
-    r.lineLimit = 1;
-    r.centerAlignText();
-    shadow(r);
+    v.size = new Size(Math.ceil(furiSegWidth(s, fjUse, fkUse)) + SLACK, 0);   // 高度 0 = 自動
+    centered(v, s.t, Font.boldSystemFont(fjUse));
+    centered(v, s.r || " ", Font.semiboldSystemFont(fkUse));
   }
   return scale;
 }

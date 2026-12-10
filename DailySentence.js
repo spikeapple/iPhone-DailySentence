@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.2.1";
+const SCRIPT_VERSION = "1.2.2";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -933,11 +933,10 @@ function addLine(w, text, font, alpha, lines = 1) {
 // 沒有讀音的段落也放一個空白讀音，高度才會一致、基線對齊。
 // avail：可用寬度（點），超過就等比例縮小字級；回傳實際使用的縮放比。
 function addFuriganaLine(parent, segs, fj, fk, avail) {
-  // v1.2.1：直向 stack 不會把內容左右置中，所以每段給固定寬度，原文和讀音各包一個「彈性空白｜文字｜彈性空白」的橫列，才會真的置中對齊
-  const SLACK = 2;                                   // 每段多留一點寬，估算有誤差也不會被截掉
+  // v1.2.2：直向 stack 不會把內容左右置中。不能用固定寬度 + 彈性空白（v1.2.1：彈性空白本身會佔位，短字被截成「…」），
+  // 改成：較窄的那一行（原文或讀音）左右各補「固定寬度」的空白，補的量 = 兩行估算寬度差的一半；不設固定寬度，字不會被截掉
   const total = segs.reduce((a, s) => a + furiSegWidth(s, fj, fk), 0);
-  const room = avail ? avail - SLACK * segs.length : 0;
-  const scale = room && total > room ? room / total : 1;
+  const scale = avail && total > avail ? avail / total : 1;
   const fjUse = fj * scale, fkUse = fk * scale;
   const h = parent.addStack();
   h.layoutHorizontally();
@@ -947,24 +946,23 @@ function addFuriganaLine(parent, segs, fj, fk, avail) {
     t.shadowRadius = 3;
     t.shadowOffset = new Point(0, 1);
   };
-  const centered = (v, str, font) => {
+  const padded = (v, str, font, pad) => {
     const row = v.addStack();
     row.layoutHorizontally();
-    row.addSpacer();
+    if (pad >= 0.5) row.addSpacer(pad);
     const t = row.addText(str);
     t.font = font;
     t.textColor = new Color("#FFFFFF", 1);
     t.lineLimit = 1;
-    t.minimumScaleFactor = 0.7;
     shadow(t);
-    row.addSpacer();
+    if (pad >= 0.5) row.addSpacer(pad);
   };
   for (const s of segs) {
     const v = h.addStack();
     v.layoutVertically();
-    v.size = new Size(Math.ceil(furiSegWidth(s, fjUse, fkUse)) + SLACK, 0);   // 高度 0 = 自動
-    centered(v, s.t, Font.boldSystemFont(fjUse));
-    centered(v, s.r || " ", Font.semiboldSystemFont(fkUse));
+    const wb = furiWidth(s.t, fjUse), wr = s.r ? furiWidth(s.r, fkUse) : 0;
+    padded(v, s.t, Font.boldSystemFont(fjUse), wr > wb ? (wr - wb) / 2 : 0);
+    padded(v, s.r || " ", Font.semiboldSystemFont(fkUse), s.r && wb > wr ? (wb - wr) / 2 : 0);
   }
   return scale;
 }

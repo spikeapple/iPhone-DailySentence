@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.3.1";
+const SCRIPT_VERSION = "1.4.0";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -231,68 +231,119 @@ function parseWidgetParam(p) {
   return out;
 }
 
+// 讀音對齊（v1.4.0 / v1.5.3，兩支程式同一份）：
+// 把日文切成「要讀音的段（漢字、々〆ヶ、數字）」和「固定段（假名、標點、英文）」，在讀音裡找所有可能的切法，
+// 挑「每個漢字約 2 個假名」最接近的那一組（舊做法用非貪婪正規式，遇到助詞會切錯，例如「一日に」→ 一日：いち）。
+// 回傳 [{ t: 日文原文, r: 讀音（固定段為 ""）, read: 是否為要讀音的段 }]；對不起來回傳 null。
+function alignKana(ja, kana) {
+  try {
+    ja = String(ja || ""); kana = String(kana || "").replace(/\s+/g, "");
+    if (!ja || !kana) return null;
+    const RUN = /[一-鿿㐀-䶿々〆ヶ0-9０-９]+|[^一-鿿㐀-䶿々〆ヶ0-9０-９]+/g;
+    const IS_READ = /^[一-鿿㐀-䶿々〆ヶ0-9０-９]/;
+    const toHira = s => s.replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+    const segs = (ja.match(RUN) || []).map(p => IS_READ.test(p)
+      ? { t: p, read: true }
+      : { t: p, read: false, n: toHira(p).replace(/\s+/g, "") });
+    const K = toHira(kana);                       // 和 kana 等長，位置可以直接對回去
+    let best = null, bestScore = Infinity, steps = 0;
+    const caps = [];
+    const go = (i, pos, score) => {
+      if (++steps > 20000 || score >= bestScore) return;
+      if (i === segs.length) { if (pos === K.length) { bestScore = score; best = caps.slice(); } return; }
+      const s = segs[i];
+      if (!s.read) { if (K.startsWith(s.n, pos)) go(i + 1, pos + s.n.length, score); return; }
+      const want = s.t.length * 2, maxLen = Math.min(K.length - pos, s.t.length * 4 + 2);
+      const lens = [];
+      for (let l = 1; l <= maxLen; l++) lens.push(l);
+      lens.sort((a, b) => Math.abs(a - want) - Math.abs(b - want));   // 先試最像的長度，早點找到解、後面剪枝
+      for (const l of lens) { caps.push([pos, l]); go(i + 1, pos + l, score + Math.abs(l - want)); caps.pop(); }
+    };
+    go(0, 0, 0);
+    if (!best) return null;
+    let ci = 0;
+    return segs.map(s => {
+      if (!s.read) return { t: s.t, r: "", read: false };
+      const [p, l] = best[ci++];
+      return { t: s.t, r: kana.substr(p, l), read: true };
+    });
+  } catch (e) { return null; }
+}
+
 // 讀音校正：Gemini 常把片假名（例如「スマホ」）也寫成平假名「すまほ」。
-// 把日文裡每一段片假名轉成平假名，在讀音裡找到就換回片假名（片假名保留原樣）。
+// v1.4.0 / v1.5.3：先對齊，再把「固定段」換回日文原文（片假名就回來了），漢字的讀音不動。
+// 舊做法是整句字串替換，會誤傷別處的平假名（「バスを飛ばす」→「バスをとバス」）。對不起來就原樣回傳。
 function fixKana(ja, kana) {
   ja = String(ja || ""); kana = String(kana || "");
   if (!ja || !kana) return kana;
-  const runs = (ja.match(/[\u30A1-\u30FA\u30FC]+/g) || []).sort((a, b) => b.length - a.length);
-  for (const r of runs) {
-    const hira = r.replace(/[\u30A1-\u30F6]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
-    if (hira !== r) kana = kana.split(hira).join(r);
-  }
-  return kana;
+  const a = alignKana(ja, kana);
+  if (!a) return kana;
+  return a.map(x => x.read ? x.r : x.t).join("");
 }
 
 // 注音（furigana）切段：把日文句子依「漢字（含數字）」切開，每段配上平假名讀音。
 // 回傳 [{ t: 原文, r: 讀音或"" }, ...]，依序剛好涵蓋整句日文；對不起來就回傳 null（呼叫端改用舊版兩行）。
-// 做法：漢字／數字段 → 正規表示式的 (.+?)；其餘（假名、標點、英文）當成固定文字，
-// 比對時一律先轉成平假名（片假名 -0x60），再拿整句讀音去比對。
+// 做法（v1.4.0）：交給 alignKana 找出最合理的切法（每個漢字約 2 個假名），
+// 讀音只留「要讀音的段」，而且讀音本身不能還有漢字；其餘（假名、標點、英文）r 一律為空字串。
+// 這是 Gemini 沒有回傳 furi 時的備案；有 furi 就用 segsOf 直接拿 Gemini 切好的。
 function furiganaSegments(ja, kana) {
   try {
     ja = String(ja || ""); kana = String(kana || "");
     if (!ja || !kana) return null;
+    // 整句沒有要讀音的字（漢字、々〆ヶ、數字）：整句一段，不需要讀音
+    if (!/[一-鿿㐀-䶿々〆ヶ0-9０-９]/.test(ja)) return [{ t: ja, r: "" }];
     const toHira = s => s.replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
-    const escRe = s => s.replace(/[.*+?^${}()|[\]\\\/-]/g, "\\$&");
-    // 需要讀音的字：漢字、々〆ヶ、半形／全形數字
-    const parts = ja.match(/[一-鿿㐀-䶿々〆ヶ0-9０-９]+|[^一-鿿㐀-䶿々〆ヶ0-9０-９]+/g) || [];
-    const isRead = s => /^[一-鿿㐀-䶿々〆ヶ0-9０-９]/.test(s);
-    if (!parts.some(isRead)) return [{ t: ja, r: "" }];
-    // 固定文字內的空白不進正規式（讀音的空白也先拿掉），但輸出的 t 仍保留原文
-    let pat = "^";
-    for (const p of parts) pat += isRead(p) ? "(.+?)" : escRe(toHira(p).replace(/\s+/g, ""));
-    pat += "$";
-    const m = new RegExp(pat).exec(toHira(kana).replace(/\s+/g, ""));
-    if (!m) return null;
-    // 用原始（未轉平假名）的讀音取值，才保留讀音裡的片假名；索引與正規化後等長，直接依位置切
-    const kanaRaw = kana.replace(/\s+/g, "");
-    const segs = [];
-    let gi = 1, pos = 0;
-    // 先走一遍，算出每個讀音段在 kanaRaw 的位置
-    const lits = parts.map(p => isRead(p) ? null : toHira(p).replace(/\s+/g, "").length);
-    for (let i = 0; i < parts.length; i++) {
-      const p = parts[i];
-      if (isRead(p)) {
-        const len = m[gi++].length;
-        const rd = kanaRaw.substr(pos, len);
-        pos += len;
-        segs.push({ t: p, r: toHira(rd) === toHira(p) ? "" : rd });
-      } else {
-        pos += lits[i];
-        segs.push({ t: p, r: "" });
-      }
-    }
-    // 合併相鄰、沒有讀音的段落
-    const out = [];
-    for (const s of segs) {
-      const last = out[out.length - 1];
-      if (last && !last.r && !s.r) last.t += s.t;
-      else out.push({ t: s.t, r: s.r });
-    }
-    return out;
+    const a = alignKana(ja, kana);
+    if (!a) return null;
+    const segs = a.map(x => ({
+      t: x.t,
+      r: (x.read && x.r && toHira(x.r) !== toHira(x.t) && !/[一-鿿㐀-䶿々〆]/.test(x.r)) ? x.r : "",
+    }));
+    return mergeEmptySegs(segs);
   } catch (e) {
     return null;
   }
+}
+// 合併相鄰、沒有讀音的段落
+function mergeEmptySegs(segs) {
+  const out = [];
+  for (const s of segs) {
+    const last = out[out.length - 1];
+    if (last && !last.r && !s.r) last.t += s.t;
+    else out.push({ t: s.t, r: s.r });
+  }
+  return out;
+}
+
+// 讀音段陣列檢查（Gemini 回傳的 furi）：每段都有字串 t、r，t 接起來要和 ja 一字不差，r 不能有漢字
+// kana（可省略）：有給、而且本身沒有漢字時，再檢查「每段的讀音（沒讀音就用原文）接起來」要和整句讀音一致，
+// 避免 Gemini 切段時讀音寫錯或漏掉。漢字段的 r 不能是空的。
+function validFuri(arr, ja, kana) {
+  if (!Array.isArray(arr) || !arr.length) return false;
+  const KJ = /[一-鿿㐀-䶿々〆]/;
+  const toHira = s => String(s).replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60)).replace(/\s+/g, "");
+  let joined = "", reading = "";
+  for (const x of arr) {
+    if (!x || typeof x.t !== "string" || typeof x.r !== "string") return false;
+    if (KJ.test(x.r)) return false;
+    if (KJ.test(x.t) && !x.r.trim()) return false;
+    joined += x.t;
+    reading += x.r.trim() || x.t;
+  }
+  if (joined !== String(ja || "")) return false;
+  if (kana && !KJ.test(kana) && toHira(reading) !== toHira(kana)) return false;
+  return true;
+}
+// 要顯示注音時用這個：有 Gemini 切好的 furi 就用它，否則用 kana 自己對齊；都沒有就回傳 null（改顯示兩行）
+function segsOf(rec) {
+  try {
+    if (!rec) return null;
+    if (validFuri(rec.furi, rec.ja, rec.kana)) {
+      const toHira = s => s.replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+      return mergeEmptySegs(rec.furi.map(x => ({ t: x.t, r: (x.r && toHira(x.r) !== toHira(x.t)) ? x.r : "" })));
+    }
+    return hasKana(rec) ? furiganaSegments(rec.ja, rec.kana) : null;
+  } catch (e) { return null; }
 }
 
 // 估算字寬（Scriptable 的 stack 不會自動換行，只能先估再縮小字級）：全形／假名／漢字 ≈ 1.0 倍字級，ASCII ≈ 0.55 倍
@@ -321,7 +372,11 @@ function cleanSentence(w) {
   const t = v => String(v || "").trim();
   let en = t(w.en);
   if (en) en = en.charAt(0).toUpperCase() + en.slice(1);
-  return { zh: t(w.zh), en, ja: t(w.ja), kana: fixKana(t(w.ja), t(w.kana)) };
+  const ja = t(w.ja);
+  const out = { zh: t(w.zh), en, ja, kana: fixKana(ja, t(w.kana)) };
+  // Gemini 直接切好的注音段落：驗證過（t 接起來 = ja、r 沒有漢字）才留，t 原樣保留、r 去頭尾空白
+  if (validFuri(w.furi, ja, out.kana)) out.furi = w.furi.map(x => ({ t: x.t, r: x.r.trim() }));
+  return out;
 }
 // 假名那一行要不要顯示：空白，或和日文一樣（日文沒有漢字）就不顯示
 function hasKana(r) {
@@ -505,8 +560,9 @@ ${rule1}
 3. zh：台灣繁體中文，用台灣慣用的語詞，口氣自然，不要翻譯腔，不要簡體字。
 4. ja：日本人自然的口語，用平常的漢字假名混合寫法，句尾加標點。
 5. kana：把 ja 整句改寫成平假名（「每一個」漢字都換成讀音，kana 裡絕對不能出現任何漢字），片假名原樣保留，標點保留；如果 ja 本來就沒有漢字，kana 就和 ja 完全一樣。
-6. zh、en、ja 三種語言的意思要一致。
-7. 不要和以下已經出過的英文句子重複，意思也不要太接近：
+6. furi：把 ja 切成小段的陣列，每段 { t, r }：漢字（或數字）那一段 r 填它的平假名讀音，其他段（假名、標點、英文）r 填空字串；所有 t 依序接起來要和 ja 一字不差。
+7. zh、en、ja 三種語言的意思要一致。
+8. 不要和以下已經出過的英文句子重複，意思也不要太接近：
 ${avoid || "（無）"}
 ${salt ? `（這是今天要的第 ${salt + 1} 句，請換一個不同的情境或句型。）` : ""}`;
 
@@ -517,7 +573,10 @@ ${salt ? `（這是今天要的第 ${salt + 1} 句，請換一個不同的情境
       responseMimeType: "application/json",
       responseSchema: {
         type: "OBJECT",
-        properties: { zh: { type: "STRING" }, en: { type: "STRING" }, ja: { type: "STRING" }, kana: { type: "STRING" } },
+        properties: {
+          zh: { type: "STRING" }, en: { type: "STRING" }, ja: { type: "STRING" }, kana: { type: "STRING" },
+          furi: { type: "ARRAY", items: { type: "OBJECT", properties: { t: { type: "STRING" }, r: { type: "STRING" } }, required: ["t", "r"] } },
+        },
         required: ["zh", "en", "ja", "kana"],
       },
     },
@@ -730,10 +789,10 @@ function makeId() { return Date.now().toString(36) + Math.floor(Math.random() * 
 // word：連動時今天的單字；只有 Gemini 句子會記（備用句子沒有 wordId / word）
 function makeRecord(level, cat, s, source, date, createdAt, word = null) {
   const r = { id: makeId(), level, cat, date, en: s.en, zh: s.zh, ja: s.ja, kana: s.kana || "", source, createdAt };
+  if (s.furi) r.furi = s.furi;
   if (word && source === "gemini") { r.wordId = word.id; r.word = { zh: word.zh, en: word.en, ja: word.ja, kana: word.kana }; }
   return r;
 }
-function isTodayBackup(r, level, cat) { return r.level === level && r.cat === cat && r.date === todayKey() && r.source === "backup"; }
 
 async function loadDB() {
   if (_db) return _db;
@@ -782,7 +841,13 @@ async function produceSentence(level, cat, others, salt = 0, word = null) {
     }
     return { sentence: s, source: "gemini" };
   }
-  if (missed) return { sentence: missed, source: "gemini" };
+  if (missed) {                         // 沒用到單字但不重複的那一句：一樣要補修讀音
+    if (kanaHasKanji(missed)) {
+      const k = await repairKana(missed.ja);
+      if (k) missed.kana = k;
+    }
+    return { sentence: missed, source: "gemini" };
+  }
   const b = pickBackup(cat, others);
   if (b) return { sentence: b, source: "backup" };
   return { sentence: null, source: "backup", error: new Error("Gemini 一直給重複的句子") };   // 不接受重複
@@ -953,6 +1018,16 @@ async function checkUpdate(force = false) {
     const path = module.filename;
     const sfm = path.includes("Mobile Documents") ? FileManager.iCloud() : FileManager.local();
     sfm.writeString(path, code);
+    // 同一個資料夾裡「每日一句.js」「每日一句-初級.js」…（createLevelScripts 建的副本）如果已經存在，也一起換成新版
+    const dir = path.substring(0, path.lastIndexOf("/"));
+    const names = [LEVEL_SCRIPT_BASE, ...Object.keys(LEVELS).map(lv => `${LEVEL_SCRIPT_BASE}-${lv}`)].map(n => n + ".js");
+    for (const n of names) {
+      try {
+        const p = sfm.joinPath(dir, n);
+        if (p === path || !sfm.fileExists(p)) continue;   // 只換已經存在的；iCloud 的 .icloud 佔位檔不處理
+        sfm.writeString(p, code);
+      } catch (e) { console.warn("更新副本腳本失敗（" + n + "）：" + e.message); }
+    }
     return { status: "updated", version: m[1] };
   } catch (e) {
     console.warn("檢查更新失敗：" + e.message);
@@ -1136,7 +1211,7 @@ function buildLockWidget(w, rec, family, half = "") {
     w.setPadding(0, 2, 0, 0);
     const col = w.addStack(); col.layoutVertically();
     const fjj = fj + 1, fkk = Math.max(8, Math.round(fjj * 0.6));
-    const segs = hasKana(rec) ? furiganaSegments(rec.ja, rec.kana) : null;
+    const segs = segsOf(rec);
     if (segs) {
       addLockFurigana(col, segs, fjj, fkk, 150);   // 鎖定畫面長方形小工具約 155 點寬
     } else {                                // 沒有讀音或對不起來：日文＋假名兩段文字
@@ -1163,6 +1238,13 @@ function buildWidget(rec, family, level = DEFAULT_LEVEL, half = "") {
   const w = new ListWidget();
   const isAccessory = family && family.startsWith("accessory");
   w.url = actionUrl("card", level);   // 點整塊：打開句子卡（small 只能整塊一個 url）
+
+  // 半夜過後換句子；用備用句子時，過一陣子（RETRY_GEMINI_MIN 分鐘）再試 Gemini，否則每小時換一次
+  // 鎖定畫面（accessory）小工具也要設，不然系統不知道什麼時候該重畫
+  const nextMin = rec.source === "backup" ? RETRY_GEMINI_MIN : 60;
+  const next = new Date(Date.now() + nextMin * 60000);
+  const midnight = new Date(); midnight.setHours(24, 0, 30, 0);
+  w.refreshAfterDate = next < midnight ? next : midnight;
 
   if (isAccessory) return buildLockWidget(w, rec, family, half);   // 鎖定畫面：單色文字
 
@@ -1195,7 +1277,7 @@ function buildWidget(rec, family, level = DEFAULT_LEVEL, half = "") {
   };
   const addLastText = (text, font, alpha) => addLast(p => addLine(p, text, font, alpha));
   // 注音句：讀音直接放在漢字下方，取代原本獨立的假名行
-  const segs = hasKana(rec) ? furiganaSegments(rec.ja, rec.kana) : null;
+  const segs = segsOf(rec);
   if (segs) {
     const fkF = Math.round(fj * 0.65);
     const famW = { small: 155, medium: 338, large: 338, extraLarge: 715 }[fam];
@@ -1234,10 +1316,6 @@ function buildWidget(rec, family, level = DEFAULT_LEVEL, half = "") {
     addNavButtons(row, level);
   }
 
-  // 半夜過後換句子；用備用句子時，過一陣子再試 Gemini
-  const next = new Date(Date.now() + 60 * 60000);
-  const midnight = new Date(); midnight.setHours(24, 0, 30, 0);
-  w.refreshAfterDate = next < midnight ? next : midnight;
   return w;
 }
 
@@ -1330,6 +1408,8 @@ async function showCard(level, action) {
     }
     // 每一行畫成一張圖（DrawContext）：表格儲存格太窄時會把字變成「…」，畫圖就不會
     const HJ = Math.ceil(FJ * 1.35), HK = Math.ceil(FK * 1.35);
+    // 文字顏色跟著深淺色模式（淺色模式用黑字，不然白底看不到）
+    const fg = Device.isUsingDarkAppearance() ? Color.white() : Color.black();
     for (const line of lines) {
       const ws = line.map(x => x.sw * 1.08 + 2);          // 多留一點寬，避免字被擠到下一行
       const W = Math.ceil(ws.reduce((a, b) => a + b, 0)) + 4;
@@ -1341,10 +1421,11 @@ async function showCard(level, action) {
       let x = 2;
       line.forEach(({ s }, i) => {
         ctx.setFont(Font.boldSystemFont(FJ));
-        ctx.setTextColor(Color.white());
+        ctx.setTextColor(fg);
         ctx.drawTextInRect(s.t, new Rect(x, 0, ws[i], HJ));
         if (s.r) {
           ctx.setFont(Font.semiboldSystemFont(FK));
+          ctx.setTextColor(fg);
           ctx.drawTextInRect(s.r, new Rect(x, HJ, ws[i], HK));
         }
         x += ws[i];
@@ -1373,7 +1454,7 @@ async function showCard(level, action) {
     } else if (rec) {
       textRow(rec.zh, 30, true, null, 84);
       textRow(rec.en, 22, false, null, 72);
-      const segs = hasKana(rec) ? furiganaSegments(rec.ja, rec.kana) : null;
+      const segs = segsOf(rec);
       if (segs) {
         furiganaRows(segs);
       } else {

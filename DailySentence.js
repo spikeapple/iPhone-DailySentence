@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.3.0";
+const SCRIPT_VERSION = "1.3.1";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -504,7 +504,7 @@ ${rule1}
 2. en：英文句子，${maxWords} 個單字以內，句首大寫，句尾加標點。
 3. zh：台灣繁體中文，用台灣慣用的語詞，口氣自然，不要翻譯腔，不要簡體字。
 4. ja：日本人自然的口語，用平常的漢字假名混合寫法，句尾加標點。
-5. kana：把 ja 整句改寫成平假名（漢字換成讀音），片假名原樣保留，標點保留；如果 ja 本來就沒有漢字，kana 就和 ja 完全一樣。
+5. kana：把 ja 整句改寫成平假名（「每一個」漢字都換成讀音，kana 裡絕對不能出現任何漢字），片假名原樣保留，標點保留；如果 ja 本來就沒有漢字，kana 就和 ja 完全一樣。
 6. zh、en、ja 三種語言的意思要一致。
 7. 不要和以下已經出過的英文句子重複，意思也不要太接近：
 ${avoid || "（無）"}
@@ -533,6 +533,60 @@ ${salt ? `（這是今天要的第 ${salt + 1} 句，請換一個不同的情境
   const err = new Error(summarizeFails(fails));
   err.details = fails;
   throw err;
+}
+
+// ---- 讀音裡夾漢字（v1.3.1）----
+// Gemini 偶爾沒把整句換成平假名（例如「このりょうりの主なアレルゲンは何ですか？」），
+// 這樣「主」「何」就標不出讀音。發現時請 Gemini 只重寫讀音，日文本身不動。
+const KANJI_RE = /[一-鿿㐀-䶿々〆]/;
+function kanaHasKanji(r) { return !!(r && r.kana && KANJI_RE.test(r.kana)); }
+// 回傳修好的讀音；失敗或還是有漢字就回傳 ""
+async function repairKana(ja) {
+  const key = Keychain.contains(KEYCHAIN_KEY) ? Keychain.get(KEYCHAIN_KEY) : "";
+  if (!key || !ja) return "";
+  const prompt =
+`把下面這句日文的讀音寫出來：
+日文：${ja}
+規則：kana 是整句的平假名讀音，「每一個」漢字都要換成平假名，絕對不能留下任何漢字；片假名原樣保留，標點保留。
+回傳 JSON：zh、en 填空字串，ja 原樣照抄上面的日文，kana 填讀音。`;
+  const body = {
+    contents: [{ role: "user", parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: "OBJECT",
+        properties: { zh: { type: "STRING" }, en: { type: "STRING" }, ja: { type: "STRING" }, kana: { type: "STRING" } },
+        required: ["ja", "kana"],
+      },
+    },
+  };
+  const models = (await geminiModels(key)).slice(0, GEMINI_MAX_TRIES);
+  for (const model of models) {
+    const req = new Request(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`);
+    req.method = "POST";
+    req.timeoutInterval = 12;
+    req.headers = { "Content-Type": "application/json", "x-goog-api-key": key };
+    req.body = JSON.stringify(body);
+    try {
+      const res = await req.loadJSON();
+      if (res.error) continue;
+      const o = JSON.parse(res.candidates[0].content.parts.map(p => p.text || "").join(""));
+      const k = fixKana(ja, String(o.kana || "").trim());
+      if (k && !KANJI_RE.test(k)) return k;
+    } catch (e) { /* 換下一個模型 */ }
+  }
+  return "";
+}
+// 句子庫裡的舊句子：讀音有漢字就修一次（每句每天最多試一次，修好就存回句子庫）
+async function ensureKana(rec) {
+  try {
+    if (!rec || !kanaHasKanji(rec) || rec.kanaFixTry === todayKey()) return;
+    rec.kanaFixTry = todayKey();
+    const k = await repairKana(rec.ja);
+    if (k) { rec.kana = k; delete rec.kanaFixTry; }
+    if (_db && _db.includes(rec)) await saveDB();
+  } catch (e) { console.warn("修讀音失敗：" + e.message); }
 }
 
 // 把 Gemini 的錯誤翻成看得懂的短句
@@ -721,6 +775,10 @@ async function produceSentence(level, cat, others, salt = 0, word = null) {
       console.warn("句子沒有用到單字「" + word.en + "」：" + s.en);
       missed = s; rejected.push(s.en);
       continue;
+    }
+    if (kanaHasKanji(s)) {                // 讀音裡還有漢字：只請 Gemini 重寫讀音，句子保留
+      const k = await repairKana(s.ja);
+      if (k) s.kana = k;
     }
     return { sentence: s, source: "gemini" };
   }
@@ -1242,6 +1300,7 @@ async function showCard(level, action) {
     const db = await loadDB();
     const list = levelList(db, level);
     rec = currentRec(db, level, readNav(), await linkedWord(level));
+    await ensureKana(rec);                 // 讀音裡夾漢字的舊句子，順手修好
     idx = rec ? list.indexOf(rec) : 0;
     total = list.length;
   }
@@ -1596,7 +1655,7 @@ if (config.runsInWidget) {
   const half = parseWidgetParam(args.widgetParameter).half;   // 鎖定畫面左右半邊："zhen" / "ja" / ""
   const family = config.widgetFamily || "medium";
   let rec;
-  try { rec = await widgetSentence(level); }
+  try { rec = await widgetSentence(level); await ensureKana(rec); }
   catch (e) {                                     // 句子庫或網路出問題：至少顯示一句備用句子
     console.warn("取得句子失敗：" + e.message);
     const cat = todayCat();

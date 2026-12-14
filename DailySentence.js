@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.5.0";
+const SCRIPT_VERSION = "1.5.1";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -1377,11 +1377,28 @@ async function speak(text, lang, rate) {
         s.cancel();
         var u = new SpeechSynthesisUtterance(${JSON.stringify(text)});
         u.lang = ${JSON.stringify(lang)}; u.rate = ${Number(rate) || 1};
-        var vs = s.getVoices().filter(function(v){ return v.lang && v.lang.replace("_","-").indexOf(${JSON.stringify(lang.slice(0, 2))}) === 0; });
-        if (vs.length) u.voice = vs[0];
+        var pref = ${JSON.stringify(lang.slice(0, 2))};
+        function score(v) {
+          var id = ((v.voiceURI || "") + " " + (v.name || "")).toLowerCase();
+          var sc = 0;
+          if (id.indexOf("premium") >= 0 || id.indexOf("高品質") >= 0) sc += 30;
+          if (id.indexOf("enhanced") >= 0 || id.indexOf("加強") >= 0) sc += 20;
+          if (id.indexOf("siri") >= 0) sc += 5;
+          if (id.indexOf("kyoko") >= 0 || id.indexOf("o-ren") >= 0 || id.indexOf("samantha") >= 0 || id.indexOf("ava") >= 0) sc += 2;
+          if (id.indexOf("compact") >= 0) sc -= 10;
+          return sc;
+        }
+        function pick() {
+          var vs = s.getVoices().filter(function(v){ return v.lang && v.lang.replace("_","-").indexOf(pref) === 0; });
+          vs.sort(function(a, b){ return score(b) - score(a); });
+          return vs[0] || null;
+        }
+        function go() { var v = pick(); if (v) { u.voice = v; u.lang = v.lang; } s.speak(u); }
         var done = false; var fin = function(r){ if (!done) { done = true; completion(r); } };
         u.onend = function(){ fin("ok"); }; u.onerror = function(e){ fin("err:" + (e && e.error)); };
-        s.speak(u);
+        if (s.getVoices().length) go();
+        else { var started = false; var once = function(){ if (!started) { started = true; go(); } };
+          s.onvoiceschanged = once; setTimeout(once, 800); }
         setTimeout(function(){ fin("timeout"); }, 30000);
       } catch (e) { completion("err:" + e.message); }
     })();`;
@@ -1392,11 +1409,10 @@ async function speak(text, lang, rate) {
   } catch (e) { console.warn("WebView 發音錯誤：" + e.message); }
   try { await Speech.speak(text); } catch (e) { console.warn("Speech 發音錯誤：" + e.message); }
 }
-// 日文用讀音（平假名）唸，避免漢字被唸錯；讀音裡夾漢字或沒有讀音就用原文
+// 日文唸原句（含漢字）：語音靠漢字查出每個詞的高低音，全平假名會唸得像機器人；原句空白才用讀音
 function jaSpeechText(rec) {
-  const k = String(rec.kana || "").trim();
-  if (k && !/[\u4E00-\u9FFF\u3400-\u4DBF々〆]/.test(k)) return k;
-  return String(rec.ja || "");
+  const j = String(rec.ja || "").trim();
+  return j || String(rec.kana || "").trim();
 }
 
 // ================== 句子卡（UITable 全螢幕）==================

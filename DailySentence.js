@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.5.1";
+const SCRIPT_VERSION = "1.5.2";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -1378,18 +1378,32 @@ async function speak(text, lang, rate) {
         var u = new SpeechSynthesisUtterance(${JSON.stringify(text)});
         u.lang = ${JSON.stringify(lang)}; u.rate = ${Number(rate) || 1};
         var pref = ${JSON.stringify(lang.slice(0, 2))};
+        var full = ${JSON.stringify(lang)}.toLowerCase();
+        // 排除 iOS 內建的特效聲音（Albert、Bad News…）與 Eloquence 聲音（Eddy、Flo…）：
+        // 英文語音原本分數全是 0，排序後第一個常是沙啞的 Albert，所以要先剔除
+        var BAD = ["albert","bad news","bahh","bells","boing","bubbles","cellos","good news","jester","organ","superstar","trinoids","whisper","wobble","zarvox","fred","junior","ralph","kathy","eddy","flo","grandma","grandpa","reed","rocko","sandy","shelley"];
+        function isBad(v) {
+          var id = ((v.voiceURI || "") + " " + (v.name || "")).toLowerCase();
+          if (id.indexOf("speech.synthesis") >= 0 || id.indexOf("eloquence") >= 0) return true;
+          return BAD.indexOf((v.name || "").toLowerCase().trim()) >= 0;
+        }
         function score(v) {
           var id = ((v.voiceURI || "") + " " + (v.name || "")).toLowerCase();
           var sc = 0;
+          // 地區完全相符（例如 en-US）加分，其次系統預設語音加分
+          if (String(v.lang || "").toLowerCase().replace("_","-") === full) sc += 8;
+          if (v.default) sc += 3;
           if (id.indexOf("premium") >= 0 || id.indexOf("高品質") >= 0) sc += 30;
           if (id.indexOf("enhanced") >= 0 || id.indexOf("加強") >= 0) sc += 20;
           if (id.indexOf("siri") >= 0) sc += 5;
-          if (id.indexOf("kyoko") >= 0 || id.indexOf("o-ren") >= 0 || id.indexOf("samantha") >= 0 || id.indexOf("ava") >= 0) sc += 2;
+          if (/kyoko|o-ren|samantha|ava|zoe|evan|nathan|nicky|allison|susan|tom|karen|daniel|serena|moira|tessa|hattori|otoya/.test(id)) sc += 2;
           if (id.indexOf("compact") >= 0) sc -= 10;
           return sc;
         }
         function pick() {
           var vs = s.getVoices().filter(function(v){ return v.lang && v.lang.replace("_","-").indexOf(pref) === 0; });
+          // 剔除特效聲音；若全被剔除就回傳 null，只靠 u.lang 讓系統用該語言的預設語音
+          vs = vs.filter(function(v){ return !isBad(v); });
           vs.sort(function(a, b){ return score(b) - score(a); });
           return vs[0] || null;
         }

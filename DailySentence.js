@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.5.2";
+const SCRIPT_VERSION = "1.6.0";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -50,8 +50,8 @@ const BACKUP = {
     { zh: "我回來了。", en: "I'm home.", ja: "ただいま。", kana: "ただいま。" },
     { zh: "我要去睡了。", en: "I'm going to bed.", ja: "もう寝ます。", kana: "もうねます。" },
     // Tatoeba
-    { zh: "你吃過早餐了嗎？", en: "Have you had breakfast yet?", ja: "もう朝ご飯食べた？", kana: "もうあさごはんたべた？" },
-    { zh: "早餐想吃什麼？", en: "What do you want for breakfast?", ja: "朝ご飯は何がいい？", kana: "あさごはんはなにがいい？" },
+    { zh: "你吃過早餐了嗎？", en: "Have you had breakfast yet?", ja: "もう朝ご飯を食べましたか？", kana: "もうあさごはんをたべましたか？" },
+    { zh: "早餐想吃什麼？", en: "What do you want for breakfast?", ja: "朝ご飯は何がいいですか？", kana: "あさごはんはなにがいいですか？" },
     { zh: "我送你回家吧。", en: "Let me take you home.", ja: "ご自宅まで送りますよ。", kana: "ごじたくまでおくりますよ。" },
     { zh: "我的包包在哪裡？", en: "Where is my bag?", ja: "鞄はどこですか。", kana: "かばんはどこですか。" },
     { zh: "我沒吃早餐。", en: "I skipped breakfast.", ja: "朝ご飯は抜きでした。", kana: "あさごはんはぬきでした。" },
@@ -64,14 +64,14 @@ const BACKUP = {
     { zh: "可以給我菜單嗎？", en: "May I have the menu, please?", ja: "メニューをいただけますか。", kana: "メニューをいただけますか。" },
     { zh: "我們要分開結帳。", en: "We'd like separate checks.", ja: "会計は別々でお願いします。", kana: "かいけいはべつべつでおねがいします。" },
     { zh: "請問要點什麼？", en: "May I have your order, please?", ja: "ご注文をどうぞ。", kana: "ごちゅうもんをどうぞ。" },
-    { zh: "請給我鹽。", en: "The salt, please.", ja: "塩ください。", kana: "しおください。" },
+    { zh: "請給我鹽。", en: "The salt, please.", ja: "塩をください。", kana: "しおをください。" },
   ],
   shop: [
     { zh: "這個多少錢？", en: "How much is this?", ja: "これはいくらですか。", kana: "これはいくらですか。" },
     { zh: "可以試穿嗎？", en: "Can I try this on?", ja: "試着してもいいですか。", kana: "しちゃくしてもいいですか。" },
     { zh: "有小一點的尺寸嗎？", en: "Do you have a smaller size?", ja: "もっと小さいサイズはありますか。", kana: "もっとちいさいサイズはありますか。" },
     // Tatoeba
-    { zh: "我要這個。", en: "I'll take it.", ja: "これください。", kana: "これください。" },
+    { zh: "我要這個。", en: "I'll take it.", ja: "これをください。", kana: "これをください。" },
     { zh: "有其他尺寸嗎？", en: "Is there any other size?", ja: "他のサイズはありますか？", kana: "ほかのサイズはありますか？" },
     { zh: "請問收銀台在哪裡？", en: "Where is the cash register?", ja: "レジはどこですか？", kana: "レジはどこですか？" },
     { zh: "雞蛋多少錢？", en: "How much are eggs?", ja: "卵はいくらですか？", kana: "たまごはいくらですか？" },
@@ -85,7 +85,7 @@ const BACKUP = {
     { zh: "車資多少錢？", en: "What's the fare?", ja: "運賃はいくらですか？", kana: "うんちんはいくらですか？" },
     { zh: "我搭電車去。", en: "I'll go by train.", ja: "電車で行きます。", kana: "でんしゃでいきます。" },
     { zh: "機場在哪裡？", en: "Where's the airport?", ja: "空港はどこですか？", kana: "くうこうはどこですか？" },
-    { zh: "機場很遠嗎？", en: "Is the airport far?", ja: "空港って、遠いの？", kana: "くうこうって、とおいの？" },
+    { zh: "機場很遠嗎？", en: "Is the airport far?", ja: "空港は遠いですか？", kana: "くうこうはとおいですか？" },
     { zh: "我明天再買票。", en: "I'll buy the tickets tomorrow.", ja: "切符は明日買います。", kana: "きっぷはあしたかいます。" },
   ],
   direction: [
@@ -96,8 +96,8 @@ const BACKUP = {
     { zh: "出口在哪裡？", en: "Where is the exit?", ja: "出口はどこですか？", kana: "でぐちはどこですか？" },
     { zh: "寺廟在哪裡？", en: "Where's the temple?", ja: "お寺はどこですか？", kana: "おてらはどこですか？" },
     { zh: "請在下一個路口右轉。", en: "Please turn right at the next intersection.", ja: "次の交差点を右に曲がってください。", kana: "つぎのこうさてんをみぎにまがってください。" },
-    { zh: "到車站還很遠喔。", en: "It's a long way to the station.", ja: "駅まではだいぶあるよ。", kana: "えきまではだいぶあるよ。" },
-    { zh: "你知道怎麼去嗎？", en: "Do you know how to get there?", ja: "行き方わかる？", kana: "いきかたわかる？" },
+    { zh: "到車站還很遠喔。", en: "It's a long way to the station.", ja: "駅まではだいぶありますよ。", kana: "えきまではだいぶありますよ。" },
+    { zh: "你知道怎麼去嗎？", en: "Do you know how to get there?", ja: "行き方はわかりますか？", kana: "いきかたはわかりますか？" },
   ],
   hotel: [
     { zh: "我想辦理入住。", en: "I'd like to check in.", ja: "チェックインをお願いします。", kana: "チェックインをおねがいします。" },
@@ -113,13 +113,13 @@ const BACKUP = {
   social: [
     { zh: "很高興認識你。", en: "Nice to meet you.", ja: "はじめまして。", kana: "はじめまして。" },
     { zh: "好久不見！", en: "Long time no see!", ja: "お久しぶりです。", kana: "おひさしぶりです。" },
-    { zh: "謝謝你的幫忙。", en: "Thanks for your help.", ja: "手伝ってくれてありがとう。", kana: "てつだってくれてありがとう。" },
+    { zh: "謝謝你的幫忙。", en: "Thanks for your help.", ja: "手伝ってくださってありがとうございます。", kana: "てつだってくださってありがとうございます。" },
     // Tatoeba
     { zh: "非常謝謝你。", en: "Thank you very much.", ja: "どうもありがとうございます。", kana: "どうもありがとうございます。" },
     { zh: "一直以來謝謝你。", en: "Thank you again for everything.", ja: "いつもありがとうございます。", kana: "いつもありがとうございます。" },
     { zh: "謝謝你來。", en: "Thank you for coming.", ja: "来てくれて有難うございます。", kana: "きてくれてありがとうございます。" },
     { zh: "我很好。", en: "I'm doing well.", ja: "元気です。", kana: "げんきです。" },
-    { zh: "失陪一下。", en: "Excuse me for a minute.", ja: "ちょっと失礼。", kana: "ちょっとしつれい。" },
+    { zh: "失陪一下。", en: "Excuse me for a minute.", ja: "ちょっと失礼します。", kana: "ちょっとしつれいします。" },
     { zh: "謝謝你的說明。", en: "Thanks for the explanation.", ja: "説明をありがとうございます。", kana: "せつめいをありがとうございます。" },
   ],
   health: [
@@ -128,20 +128,20 @@ const BACKUP = {
     { zh: "這個藥一天吃幾次？", en: "How often do I take this medicine?", ja: "この薬は一日に何回飲みますか。", kana: "このくすりはいちにちになんかいのみますか。" },
     // Tatoeba
     { zh: "醫院在哪裡？", en: "Where is the hospital?", ja: "病院は何処ですか？", kana: "びょういんはどこですか？" },
-    { zh: "你身體不舒服嗎？", en: "Are you sick?", ja: "体調が悪いの？", kana: "たいちょうがわるいの？" },
-    { zh: "我今天身體狀況很好。", en: "I feel good today.", ja: "今日は体調が良い。", kana: "きょうはたいちょうがよい。" },
-    { zh: "你吃藥了嗎？", en: "Have you taken your medicine?", ja: "薬は飲んだの？", kana: "くすりはのんだの？" },
-    { zh: "我頭痛得很厲害。", en: "I have a bad headache.", ja: "頭痛が酷い。", kana: "ずつうがひどい。" },
+    { zh: "你身體不舒服嗎？", en: "Are you sick?", ja: "体調が悪いですか？", kana: "たいちょうがわるいですか？" },
+    { zh: "我今天身體狀況很好。", en: "I feel good today.", ja: "今日は体調が良いです。", kana: "きょうはたいちょうがよいです。" },
+    { zh: "你吃藥了嗎？", en: "Have you taken your medicine?", ja: "薬は飲みましたか？", kana: "くすりはのみましたか？" },
+    { zh: "我頭痛得很厲害。", en: "I have a bad headache.", ja: "頭痛が酷いです。", kana: "ずつうがひどいです。" },
   ],
   school: [
     { zh: "請翻到第十頁。", en: "Please open to page ten.", ja: "10ページを開いてください。", kana: "じゅうページをひらいてください。" },
     { zh: "我有一個問題。", en: "I have a question.", ja: "質問があります。", kana: "しつもんがあります。" },
     { zh: "明天有考試。", en: "We have a test tomorrow.", ja: "明日はテストがあります。", kana: "あしたはテストがあります。" },
     // Tatoeba
-    { zh: "學校怎麼樣？", en: "How is school?", ja: "学校はどう？", kana: "がっこうはどう？" },
-    { zh: "你喜歡學校嗎？", en: "Do you like school?", ja: "学校は好き？", kana: "がっこうはすき？" },
-    { zh: "今天要上學嗎？", en: "Do we have school today?", ja: "今日、学校ある？", kana: "きょう、がっこうある？" },
-    { zh: "明天學校見。", en: "See you at school tomorrow.", ja: "明日学校でね。", kana: "あしたがっこうでね。" },
+    { zh: "學校怎麼樣？", en: "How is school?", ja: "学校はどうですか？", kana: "がっこうはどうですか？" },
+    { zh: "你喜歡學校嗎？", en: "Do you like school?", ja: "学校は好きですか？", kana: "がっこうはすきですか？" },
+    { zh: "今天要上學嗎？", en: "Do we have school today?", ja: "今日、学校はありますか？", kana: "きょう、がっこうはありますか？" },
+    { zh: "明天學校見。", en: "See you at school tomorrow.", ja: "明日学校で会いましょう。", kana: "あしたがっこうであいましょう。" },
     { zh: "學校在哪裡？", en: "Where is the school?", ja: "学校はどこですか？", kana: "がっこうはどこですか？" },
   ],
   work: [
@@ -149,12 +149,12 @@ const BACKUP = {
     { zh: "我會盡快回覆您。", en: "I'll reply as soon as possible.", ja: "なるべく早く返信します。", kana: "なるべくはやくへんしんします。" },
     { zh: "辛苦了。", en: "Good work today.", ja: "お疲れさまです。", kana: "おつかれさまです。" },
     // Tatoeba
-    { zh: "你今天要上班嗎？", en: "Are you working today?", ja: "今日は仕事？", kana: "きょうはしごと？" },
-    { zh: "工作怎麼樣？", en: "How is work?", ja: "仕事はどう？", kana: "しごとはどう？" },
-    { zh: "你還在工作嗎？", en: "Are you still at work?", ja: "まだ仕事中？", kana: "まだしごとちゅう？" },
-    { zh: "會議室在哪裡？", en: "Where is the meeting room?", ja: "会議室はどこ？", kana: "かいぎしつはどこ？" },
-    { zh: "會議怎麼樣？", en: "How was your meeting?", ja: "会議はどうだった？", kana: "かいぎはどうだった？" },
-    { zh: "你工作真認真！", en: "You work hard!", ja: "仕事熱心だね！", kana: "しごとねっしんだね！" },
+    { zh: "你今天要上班嗎？", en: "Are you working today?", ja: "今日は仕事ですか？", kana: "きょうはしごとですか？" },
+    { zh: "工作怎麼樣？", en: "How is work?", ja: "仕事はどうですか？", kana: "しごとはどうですか？" },
+    { zh: "你還在工作嗎？", en: "Are you still at work?", ja: "まだ仕事中ですか？", kana: "まだしごとちゅうですか？" },
+    { zh: "會議室在哪裡？", en: "Where is the meeting room?", ja: "会議室はどこですか？", kana: "かいぎしつはどこですか？" },
+    { zh: "會議怎麼樣？", en: "How was your meeting?", ja: "会議はどうでしたか？", kana: "かいぎはどうでしたか？" },
+    { zh: "你工作真認真！", en: "You work hard!", ja: "仕事熱心ですね！", kana: "しごとねっしんですね！" },
   ],
 };
 // ==== BACKUP END ====
@@ -558,7 +558,7 @@ async function askGemini(level, cat, avoidList, salt = 0, word = null) {
 ${rule1}
 2. en：英文句子，${maxWords} 個單字以內，句首大寫，句尾加標點。
 3. zh：台灣繁體中文，用台灣慣用的語詞，口氣自然，不要翻譯腔，不要簡體字。
-4. ja：日本人自然的口語，用平常的漢字假名混合寫法，句尾加標點。
+4. ja：日本人自然的口語，一律用有禮貌的「です／ます」形（丁寧語），例如「食べます」「食べましたか」「面白いです」「雨です」，不要用字典形或常體（「食べる」「食べた？」「面白い」「雨だ」）；固定的招呼語（例如「ただいま」「いただきます」）照原樣。用平常的漢字假名混合寫法，句尾加標點。
 5. kana：把 ja 整句改寫成平假名（「每一個」漢字都換成讀音，kana 裡絕對不能出現任何漢字），片假名原樣保留，標點保留；如果 ja 本來就沒有漢字，kana 就和 ja 完全一樣。
 6. furi：把 ja 切成小段的陣列，每段 { t, r }：漢字（或數字）那一段 r 填它的平假名讀音，其他段（假名、標點、英文）r 填空字串；所有 t 依序接起來要和 ja 一字不差。
 7. zh、en、ja 三種語言的意思要一致。

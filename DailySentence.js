@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.6.0";
+const SCRIPT_VERSION = "1.7.0";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）

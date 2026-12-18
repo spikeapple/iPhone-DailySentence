@@ -1429,6 +1429,200 @@ function jaSpeechText(rec) {
   return j || String(rec.kana || "").trim();
 }
 
+// ================== 句型解說（v1.7.0）==================
+// 轉義 HTML（& < > " '）：所有句子與 Gemini 的內容放進網頁前都要先經過這裡
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+// 請 Gemini 解說一句；所有模型都失敗就丟出 Error
+async function askExplain(rec) {
+  const key = Keychain.contains(KEYCHAIN_KEY) ? Keychain.get(KEYCHAIN_KEY) : "";
+  if (!key) throw new Error("尚未設定 Gemini API Key");
+  const lv = LEVELS[rec.level] || "";
+  const prompt =
+`你是日文與英文老師，請為台灣的學習者解說下面這一句。
+日文：${rec.ja}
+讀音：${rec.kana}
+中文：${rec.zh}
+英文：${rec.en}
+程度：${lv}
+規定：
+1. 一律使用台灣繁體中文，白話好懂，不要簡體字，不要太學術。
+2. 這句日文是「です／ます」禮貌形，請解釋禮貌形的用法與和原形的差別。
+3. 內容精簡，每一段 1～3 句。
+4. words：把日文句子依序拆成詞，t 是日文詞，r 是平假名讀音（沒有漢字就給空字串），m 是中文意思與作用（例如「早餐（名詞）」「把…（受詞助詞）」）。
+5. pattern：重點句型名稱 title、說明 desc，forms 列出動詞或形容詞的變化（例如「食べる（原形）→ 食べます（禮貌）→ 食べました（禮貌過去）」），沒有就給空陣列。
+6. why：2～3 點，說明為什麼這樣寫。
+7. en：英文句型 pattern（例如「Have you + 過去分詞 + yet?」）與說明 desc。
+8. alt：換個說法，給同句型的另一個例句，ja 用です／ます形，kana 全部用平假名，另附 zh、en。`;
+  const S = { type: "STRING" };
+  const body = {
+    contents: [{ role: "user", parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.4,
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: "OBJECT",
+        properties: {
+          words: { type: "ARRAY", items: { type: "OBJECT", properties: { t: S, r: S, m: S }, required: ["t", "r", "m"] } },
+          pattern: { type: "OBJECT", properties: { title: S, desc: S, forms: { type: "ARRAY", items: S } }, required: ["title", "desc", "forms"] },
+          why: { type: "ARRAY", items: S },
+          en: { type: "OBJECT", properties: { pattern: S, desc: S }, required: ["pattern", "desc"] },
+          alt: { type: "OBJECT", properties: { ja: S, kana: S, zh: S, en: S }, required: ["ja", "kana", "zh", "en"] },
+        },
+        required: ["words", "pattern", "why", "en", "alt"],
+      },
+    },
+  };
+  const models = (await geminiModels(key)).slice(0, GEMINI_MAX_TRIES);
+  const fails = [];
+  for (const model of models) {
+    const req = new Request(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`);
+    req.method = "POST";
+    req.timeoutInterval = 30;
+    req.headers = { "Content-Type": "application/json", "x-goog-api-key": key };
+    req.body = JSON.stringify(body);
+    try {
+      const res = await req.loadJSON();
+      const status = req.response ? req.response.statusCode : 0;
+      if (res.error) { fails.push(model + "：" + explainError(res.error.code || status, res.error.message)); continue; }
+      const o = JSON.parse(res.candidates[0].content.parts.map(p => p.text || "").join(""));
+      if (!validExplain(o)) { fails.push(model + "：回傳內容不完整"); continue; }
+      return o;
+    } catch (e) {
+      fails.push(model + "：連線或解析失敗：" + String(e.message).slice(0, 60));
+    }
+  }
+  throw new Error(summarizeFails(fails));
+}
+
+// 檢查解說物件的形狀
+function validExplain(o) {
+  const str = x => typeof x === "string";
+  const strs = a => Array.isArray(a) && a.every(str);
+  try {
+    if (!o || typeof o !== "object") return false;
+    if (!Array.isArray(o.words) || !o.words.length) return false;
+    if (!o.words.every(w => w && str(w.t) && str(w.r) && str(w.m))) return false;
+    if (!o.pattern || !str(o.pattern.title) || !str(o.pattern.desc) || !strs(o.pattern.forms)) return false;
+    if (!strs(o.why)) return false;
+    if (!o.en || !str(o.en.pattern) || !str(o.en.desc)) return false;
+    if (!o.alt || !str(o.alt.ja) || !str(o.alt.kana) || !str(o.alt.zh) || !str(o.alt.en)) return false;
+    return o.alt.ja.trim() !== "";
+  } catch (e) { return false; }
+}
+
+// 取得解說：有存過就直接用；force 為 true 時重新請 Gemini
+async function getExplain(rec, force) {
+  if (!force && rec.explain && rec.explain.v === 1) return rec.explain;
+  const o = await askExplain(rec);
+  if (!validExplain(o)) throw new Error("解說內容不完整");
+  rec.explain = { v: 1, at: Date.now(), ...o };
+  if (_db && _db.includes(rec)) await saveDB();
+  return rec.explain;
+}
+
+// 產生解說頁的完整 HTML；所有內容先轉義才放進去
+function explainHTML(rec, ex, err) {
+  const sec = (title, inner) => `<section><h2>${esc(title)}</h2>${inner}</section>`;
+  const head =
+`<section class="top"><div class="ja">${esc(rec.ja)}</div><div class="kana">${esc(rec.kana)}</div><div class="zh">${esc(rec.zh)}</div><div class="en">${esc(rec.en)}</div></section>`;
+  let body = head;
+  let btns = "";
+  if (err || !ex) {
+    body += `<section class="err"><b>解說產生失敗：${esc(err || "未知錯誤")}</b></section>`;
+    body += `<button class="b" onclick="regen()">🔄 再試一次</button>`;
+  } else {
+    const words = ex.words.map(w =>
+      `<tr><td class="t">${esc(w.t)}${w.r && w.r !== w.t ? `<br><span class="r">（${esc(w.r)}）</span>` : ""}</td><td>${esc(w.m)}</td></tr>`).join("");
+    body += sec("■ 逐字拆解", `<table>${words}</table>`);
+    const forms = (ex.pattern.forms || []).map(f => `<div class="f">${esc(f)}</div>`).join("");
+    body += sec("■ 重點句型", `<p><b>${esc(ex.pattern.title)}</b></p><p>${esc(ex.pattern.desc)}</p>${forms}`);
+    body += sec("■ 為什麼這樣寫", `<ul>${ex.why.map(w => `<li>${esc(w)}</li>`).join("")}</ul>`);
+    body += sec("■ 英文句型", `<p><b>${esc(ex.en.pattern)}</b></p><p>${esc(ex.en.desc)}</p>`);
+    body += sec("■ 換個說法",
+      `<p class="aj">${esc(ex.alt.ja)}</p><p class="kana">${esc(ex.alt.kana)}</p><p>${esc(ex.alt.zh)}</p><p>${esc(ex.alt.en)}</p>`);
+    btns = `<div class="row"><button class="b" onclick="say(D.ja,1)">🔊 唸原句</button><button class="b" onclick="say(D.alt,1)">🔊 唸例句</button><button class="b" onclick="say(D.alt,0.6)">🐢 慢速</button></div>`;
+    body = head + btns + body.slice(head.length);
+    body += `<p class="note">解說由 Gemini 產生，僅供參考</p><button class="b" onclick="regen()">🔄 重新產生解說</button>`;
+  }
+  const data = JSON.stringify({ ja: String(rec.ja || ""), alt: ex && ex.alt ? String(ex.alt.ja) : "" }).replace(/</g, "\\u003c");
+  const css =
+`*{box-sizing:border-box}:root{color-scheme:light dark}html{-webkit-text-size-adjust:100%}body{overflow-wrap:anywhere}
+body{font-family:-apple-system,"PingFang TC","Helvetica Neue",sans-serif;font-size:17px;line-height:1.6;margin:0;padding:16px;background:#fff;color:#000}
+@media (prefers-color-scheme: dark){body{background:#000;color:#fff}section{background:#1c1c1e!important}.kana,.r,.note{color:#98989f!important}.b{background:#2c2c2e!important}td{border-color:#38383a!important}}
+section{background:#f2f2f7;border-radius:14px;padding:14px 16px;margin:0 0 14px}
+h2{font-size:18px;font-weight:700;margin:0 0 8px}
+.ja{font-size:26px;font-weight:700}.kana{color:#6e6e73;font-size:14px}.zh,.en{margin-top:4px}
+.aj{font-size:20px;font-weight:700}
+table{width:100%;border-collapse:collapse}td{padding:6px 4px;border-bottom:1px solid #d1d1d6;vertical-align:top}td.t{white-space:nowrap;font-weight:600;padding-right:12px}.r{font-size:13px;color:#6e6e73;font-weight:400}
+p{margin:6px 0}ul{margin:0;padding-left:20px}li{margin:4px 0}.f{margin:4px 0;font-size:16px}
+.err{color:#d70015}
+.row{display:flex;gap:8px;margin:0 0 14px}.row .b{flex:1;margin:0}
+.b{display:block;width:100%;font-size:17px;padding:12px;border:0;border-radius:12px;background:#e5e5ea;color:#007aff;margin:8px 0}
+.note{text-align:center;color:#6e6e73;font-size:13px;margin-top:18px}`;
+  const js =
+`var D = ${data};
+function regen(){ location.href = "scriptable-explain://regen"; }
+var BAD = ["albert","bad news","bahh","bells","boing","bubbles","cellos","good news","jester","organ","superstar","trinoids","whisper","wobble","zarvox","fred","junior","ralph","kathy","eddy","flo","grandma","grandpa","reed","rocko","sandy","shelley"];
+function isBad(v){ var id=((v.voiceURI||"")+" "+(v.name||"")).toLowerCase(); if(id.indexOf("speech.synthesis")>=0||id.indexOf("eloquence")>=0) return true; return BAD.indexOf((v.name||"").toLowerCase().trim())>=0; }
+function score(v){ var id=((v.voiceURI||"")+" "+(v.name||"")).toLowerCase(); var sc=0;
+  if(String(v.lang||"").toLowerCase().replace("_","-")==="ja-jp") sc+=8;
+  if(v.default) sc+=3;
+  if(id.indexOf("premium")>=0||id.indexOf("高品質")>=0) sc+=30;
+  if(id.indexOf("enhanced")>=0||id.indexOf("加強")>=0) sc+=20;
+  if(id.indexOf("siri")>=0) sc+=5;
+  if(/kyoko|o-ren|hattori|otoya/.test(id)) sc+=2;
+  if(id.indexOf("compact")>=0) sc-=10;
+  return sc; }
+function pick(s){ var vs=s.getVoices().filter(function(v){return v.lang&&v.lang.replace("_","-").indexOf("ja")===0;}).filter(function(v){return !isBad(v);}); vs.sort(function(a,b){return score(b)-score(a);}); return vs[0]||null; }
+function say(text, rate){
+  try{ var s=window.speechSynthesis; if(!s||!text) return; s.cancel();
+    var u=new SpeechSynthesisUtterance(text); u.lang="ja-JP"; u.rate=rate;
+    var v=pick(s); if(v){u.voice=v;u.lang=v.lang;}
+    s.speak(u);
+  }catch(e){}
+}`;
+  return `<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>句型解說</title><style>${css}</style></head><body>${body}<script>${js}</script></body></html>`;
+}
+
+// 顯示解說頁（WebView）；整個流程不會把錯誤丟到外面
+async function showExplain(rec) {
+  try {
+    let ex = null, err = "";
+    try { ex = await getExplain(rec, false); } catch (e) { err = e.message; }
+    const wv = new WebView();
+    let busy = false;
+    wv.shouldAllowRequest = r => {
+      try {
+        if (String(r.url).startsWith("scriptable-explain://")) {
+          if (!busy) {
+            busy = true;
+            (async () => {
+              let ex2 = null, err2 = "";
+              try {
+                await wv.evaluateJavaScript('document.body.innerHTML="<p style=\\"padding:24px\\">重新產生中…</p>"', false);
+              } catch (e) {}
+              try { ex2 = await getExplain(rec, true); } catch (e) { err2 = e.message; }
+              try { await wv.loadHTML(explainHTML(rec, ex2, err2)); } catch (e) {}
+              busy = false;
+            })();
+          }
+          return false;
+        }
+      } catch (e) {}
+      return true;
+    };
+    await wv.loadHTML(explainHTML(rec, ex, err));
+    await wv.present(true);
+  } catch (e) {
+    try { const a = new Alert(); a.title = "句型解說"; a.message = "無法顯示解說：" + e.message; a.addAction("好"); await a.present(); } catch (e2) {}
+  }
+}
+
 // ================== 句子卡（UITable 全螢幕）==================
 // action：prev / next / card（從小工具的按鈕或點擊進來）；也可以從句子庫列表進來（action = "card"）
 // 「📖 今日單字：雨傘　Umbrella　傘（かさ）」；假名空白或和日文一樣就不顯示
@@ -1556,6 +1750,28 @@ async function showCard(level, action) {
       mkp("🐢 慢速", () => speak(jaSpeechText(rec), "ja-JP", 0.6));
       mkp("🔊 英文", () => speak(rec.en, "en-US", 1.0));
       table.addRow(pr);
+    }
+
+    // 句型解說按鈕列
+    if (!busy && rec) {
+      const cur = rec;
+      const er = new UITableRow();
+      er.height = 52;
+      er.dismissOnSelect = false;
+      const ec = UITableCell.button("📖 句型解說  ›");
+      ec.centerAligned();
+      ec.titleColor = Color.blue();
+      ec.titleFont = Font.systemFont(17);
+      ec.onTap = async () => {
+        try {
+          if (!cur.explain) { notice = "解說產生中…（約 2～5 秒）"; render(); }
+          await showExplain(cur);
+        } catch (e) { console.warn("句型解說失敗：" + e.message); }
+        notice = "";
+        try { render(); } catch (e) {}
+      };
+      er.addCell(ec);
+      table.addRow(er);
     }
 
     const br = new UITableRow();

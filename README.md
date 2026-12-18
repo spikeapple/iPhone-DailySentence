@@ -68,6 +68,15 @@ const a = new Alert(); a.title = "安裝完成 🎉"; a.message = "回到 Script
 - **句子庫（複習）**：在 Scriptable 點「每日一句」，選「句子庫（複習）」。依初級、中級、進階列出出過的所有句子，最新的在最上面；最上面那一列可以切換種類篩選；點一句就能看完整的句子卡。
 - 句子庫存在 iCloud（腳本放在 iCloud 時）或這支手機裡，檔名 `sentences_db.json`。
 
+### 句型解說
+
+1. 點小工具打開句子卡，按「📖 句型解說」。
+2. 第一次打開某一句會請 Gemini 寫解說，約等 2～5 秒；解說會存起來，再打開不用網路、不花額度。
+3. 解說頁有逐字拆解、重點句型、為什麼這樣寫、英文句型、換個說法；可以按 🔊 聽原句和例句。
+4. 看完按左上角的「完成」（或關閉）回到句子卡；想換一份解說按最下面「🔄 重新產生解說」。
+5. 沒網路或 Gemini 失敗時會顯示原因，按「🔄 再試一次」重試。
+6. 每一句第一次產生解說會多用一次 Gemini 額度；解說由 AI 產生，僅供參考。
+
 ## 鎖定畫面
 
 鎖定畫面 → 自訂 → 加入小工具 → Scriptable：
@@ -148,6 +157,7 @@ const a = new Alert(); a.title = "安裝完成 🎉"; a.message = "回到 Script
 - **和每日一單字連動（v1.1.0）**：`linkState()` 先確認同資料夾有 `每日一單字.js`（或 `-初級/-中級/-進階`）且找得到 `words_db.json`（iCloud 與本機的 `DailyWord/` 都找，兩邊都有取修改時間較新的），之後只讀不寫。`pickLinkedWord(records, level, today, settingsLevel, nav)` 挑單字小工具現在顯示的字（v1.1.2）：等級順序 單字小工具 `settings.json` 的等級 → 句子的等級 → 任何等級；該等級的 `DailyWord/nav_state.json` 是今天就用「正在看」的字，否則今天的主要單字（gemini 優先於 backup，再取 `createdAt` 最早）。有單字時：`askGemini` 的 prompt 要求用上該單字（英文字數上限 +2）；`sentenceHasWord` 寬鬆檢查（單字最長那段字母取前 4 個字母，不分大小寫），沒用到當作重複重抽，重抽用完仍接受；句子庫記錄多 `wordId`、`word`；今天的主要句子 = 同等級、同種類、今天、`wordId` 等於今天單字的最早一句（`getSentence` / `todayRec`），舊的一般句子留在句子庫當歷史；`nav_state.json` 的每個等級多記 `wordId`，單字出現或換了就由 `syncNav()` 放掉「正在看」；`sentence_cache.json` 也記 `wordId`，單字換了就不套用 30 分鐘等待。任何一步出錯都當作沒連動。
 - **API Key**：只存在各支手機的鑰匙圈（Keychain），**不會**放進這個 repo；鍵名和「每日一單字」相同，所以兩個小工具共用。
 - **模型**：每天先問 Google 這把 Key 能用哪些 Flash 模型，自動挑最新的；查不到才用 `GEMINI_MODELS`。出問題時，在選單點「測試 Gemini 連線」可以看到每個模型的狀況。
+- **句型解說（v1.7.0）**：`askExplain`／`getExplain` 把解說存在句子紀錄的 `explain`（`v: 1`），`explainHTML` 所有內容都先轉義。
 
 ## 資料來源與授權
 

@@ -2,7 +2,7 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: comment-dots;
 
-const SCRIPT_VERSION = "1.7.0";
+const SCRIPT_VERSION = "1.7.1";
 
 /*
  * 每日一句（中文 / English / 日文 / ひらがな）
@@ -1545,11 +1545,11 @@ function explainHTML(rec, ex, err) {
     body += sec("■ 英文句型", `<p><b>${esc(ex.en.pattern)}</b></p><p>${esc(ex.en.desc)}</p>`);
     body += sec("■ 換個說法",
       `<p class="aj">${esc(ex.alt.ja)}</p><p class="kana">${esc(ex.alt.kana)}</p><p>${esc(ex.alt.zh)}</p><p>${esc(ex.alt.en)}</p>`);
-    btns = `<div class="row"><button class="b" onclick="say(D.ja,1)">🔊 唸原句</button><button class="b" onclick="say(D.alt,1)">🔊 唸例句</button><button class="b" onclick="say(D.alt,0.6)">🐢 慢速</button></div>`;
+    btns = `<div class="row"><button class="b" onclick="say(D.ja,'ja-JP',1)">🔊 日文</button><button class="b" onclick="say(D.ja,'ja-JP',0.6)">🐢 慢速</button><button class="b" onclick="say(D.en,'en-US',1)">🔊 英文</button></div>`;
     body = head + btns + body.slice(head.length);
     body += `<p class="note">解說由 Gemini 產生，僅供參考</p><button class="b" onclick="regen()">🔄 重新產生解說</button>`;
   }
-  const data = JSON.stringify({ ja: String(rec.ja || ""), alt: ex && ex.alt ? String(ex.alt.ja) : "" }).replace(/</g, "\\u003c");
+  const data = JSON.stringify({ ja: jaSpeechText(rec), en: String(rec.en || "") }).replace(/</g, "\\u003c");
   const css =
 `*{box-sizing:border-box}:root{color-scheme:light dark}html{-webkit-text-size-adjust:100%}body{overflow-wrap:anywhere}
 body{font-family:-apple-system,"PingFang TC","Helvetica Neue",sans-serif;font-size:17px;line-height:1.6;margin:0;padding:16px;background:#fff;color:#000}
@@ -1569,20 +1569,20 @@ p{margin:6px 0}ul{margin:0;padding-left:20px}li{margin:4px 0}.f{margin:4px 0;fon
 function regen(){ location.href = "scriptable-explain://regen"; }
 var BAD = ["albert","bad news","bahh","bells","boing","bubbles","cellos","good news","jester","organ","superstar","trinoids","whisper","wobble","zarvox","fred","junior","ralph","kathy","eddy","flo","grandma","grandpa","reed","rocko","sandy","shelley"];
 function isBad(v){ var id=((v.voiceURI||"")+" "+(v.name||"")).toLowerCase(); if(id.indexOf("speech.synthesis")>=0||id.indexOf("eloquence")>=0) return true; return BAD.indexOf((v.name||"").toLowerCase().trim())>=0; }
-function score(v){ var id=((v.voiceURI||"")+" "+(v.name||"")).toLowerCase(); var sc=0;
-  if(String(v.lang||"").toLowerCase().replace("_","-")==="ja-jp") sc+=8;
+function score(v,lang){ var id=((v.voiceURI||"")+" "+(v.name||"")).toLowerCase(); var sc=0;
+  if(String(v.lang||"").toLowerCase().replace("_","-")===lang.toLowerCase()) sc+=8;
   if(v.default) sc+=3;
   if(id.indexOf("premium")>=0||id.indexOf("高品質")>=0) sc+=30;
   if(id.indexOf("enhanced")>=0||id.indexOf("加強")>=0) sc+=20;
   if(id.indexOf("siri")>=0) sc+=5;
-  if(/kyoko|o-ren|hattori|otoya/.test(id)) sc+=2;
+  if(/kyoko|o-ren|samantha|ava|zoe|evan|nathan|nicky|allison|susan|tom|karen|daniel|serena|moira|tessa|hattori|otoya/.test(id)) sc+=2;
   if(id.indexOf("compact")>=0) sc-=10;
   return sc; }
-function pick(s){ var vs=s.getVoices().filter(function(v){return v.lang&&v.lang.replace("_","-").indexOf("ja")===0;}).filter(function(v){return !isBad(v);}); vs.sort(function(a,b){return score(b)-score(a);}); return vs[0]||null; }
-function say(text, rate){
+function pick(s,lang){ var vs=s.getVoices().filter(function(v){return v.lang&&v.lang.replace("_","-").indexOf(lang.slice(0,2))===0;}).filter(function(v){return !isBad(v);}); vs.sort(function(a,b){return score(b,lang)-score(a,lang);}); return vs[0]||null; }
+function say(text, lang, rate){
   try{ var s=window.speechSynthesis; if(!s||!text) return; s.cancel();
-    var u=new SpeechSynthesisUtterance(text); u.lang="ja-JP"; u.rate=rate;
-    var v=pick(s); if(v){u.voice=v;u.lang=v.lang;}
+    var u=new SpeechSynthesisUtterance(text); u.lang=lang; u.rate=rate;
+    var v=pick(s,lang); if(v){u.voice=v;u.lang=v.lang;}
     s.speak(u);
   }catch(e){}
 }`;
